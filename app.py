@@ -353,7 +353,7 @@ def strabag_excel_naar_railcube(excel_file):
         st.error(f"Fout bij verwerking Strabag Excel: {e}")
         return pd.DataFrame()
 
-# --- MOTOR 5: BURANDO EXCEL CONVERTER ---
+# --- MOTOR 5: BURANDO EXCEL CONVERTER (Gecorrigeerd voor lege wagens) ---
 def burando_excel_naar_railcube(excel_file):
     try:
         xl = pd.ExcelFile(excel_file, engine='openpyxl')
@@ -379,19 +379,19 @@ def burando_excel_naar_railcube(excel_file):
                     if len(wagon_clean) < 11:
                         continue
                         
+                    # Tarra in kg naar ton omzetten
                     tarra_kg = float(str(row[4]).replace(',', '.').strip()) if pd.notna(row[4]) else 0.0
                     tarra_ton = tarra_kg / 1000.0
                     
-                    max_laden_kg = float(str(row[8]).replace(',', '.').strip()) if pd.notna(row[8]) else 0.0
-                    max_laden_ton = max_laden_kg / 1000.0
-                    
-                    bruto_ton = tarra_ton + max_laden_ton
+                    # Lege wagons hebben een netto lading van 0 ton!
+                    netto_ton = 0.0
+                    bruto_ton = tarra_ton  # Bruto van een leeg voertuig is gelijk aan de tarra
                     
                     wagons.append({
                         "Type": "Ketelwagen",
                         "Volgorde": volgorde,
                         "Kenteken": wagon_clean,
-                        "Netto": max_laden_ton,
+                        "Netto": netto_ton,
                         "Tarra": tarra_ton,
                         "Bruto": bruto_ton,
                         "Assen": 4
