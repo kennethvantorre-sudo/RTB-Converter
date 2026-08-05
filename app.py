@@ -93,7 +93,7 @@ headers = [
     "UN Nummer"
 ]
 
-# --- MOTOR 1: RTB CONVERTER ---
+# --- MOTOR 1: RTB & BURANDO CONVERTER ---
 def rtb_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
@@ -147,7 +147,7 @@ def rtb_pdf_naar_railcube(pdf_file):
                         'Lengte': lengte_dm / 10.0, 'Assen': assen, 'RemP': rem_p_kg / 1000.0, 'UN': un_nr
                     })
     except Exception as e:
-        st.error(f"Fout bij verwerking RTB: {e}")
+        st.error(f"Fout bij verwerking bestand: {e}")
         return pd.DataFrame()
 
     if not wagons:
@@ -292,10 +292,8 @@ def strabag_excel_naar_railcube(excel_file):
         for idx, row in df_raw.iterrows():
             val_col_0 = str(row[0]).strip() if pd.notna(row[0]) else ""
             
-            # De data begint exact waar kolom A een volgnummer bevat, én kolom B niet leeg is
             if val_col_0.isdigit() and pd.notna(row[1]):
                 try:
-                    # Smijt spaties weg en herstel voorloopnullen voor de 5 wagon-kolommen (index 1 t/m 5)
                     d1 = str(row[1]).split('.')[0].strip().zfill(2)
                     d2 = str(row[2]).split('.')[0].strip().zfill(2)
                     d3 = str(row[3]).split('.')[0].strip().zfill(4)
@@ -308,13 +306,11 @@ def strabag_excel_naar_railcube(excel_file):
                         
                     wagon_type = str(row[6]).strip() if pd.notna(row[6]) else "Kgs"
                     
-                    # Assen bepalen (default naar 4 indien leeg)
                     if pd.notna(row[7]) and str(row[7]).split('.')[0].isdigit():
                         assen = int(str(row[7]).split('.')[0])
                     else:
                         assen = 4
                         
-                    # Uitlezen gewichten en lengtes uit de juiste kolommen (9, 10, 11, 12, 14)
                     lengte = float(str(row[9]).replace(',', '.').strip()) if pd.notna(row[9]) else 0.0
                     tarra = float(str(row[10]).replace(',', '.').strip()) if pd.notna(row[10]) else 0.0
                     lading = float(str(row[11]).replace(',', '.').strip()) if pd.notna(row[11]) else 0.0
@@ -365,8 +361,8 @@ with col_main:
     st.info("👋 **Welkom!** Kies eerst de bron en upload daarna de PDF.")
     
     st.write("### 🏭 Stap 1: Kies het Type / De Bron")
-    # Strabag veilig toegevoegd als Excel-optie!
-    keuze_bron = st.selectbox("Van welke partij of locatie is de PDF afkomstig?", ["RTB", "Douglas Terminal", "Lineas", "Strabag (Excel)"])
+    # Burando is hier toegevoegd aan het keuzelijstje
+    keuze_bron = st.selectbox("Van welke partij of locatie is de PDF afkomstig?", ["RTB", "Burando", "Douglas Terminal", "Lineas", "Strabag (Excel)"])
     
     un_keuze = ""
     if keuze_bron == "Douglas Terminal":
@@ -374,7 +370,6 @@ with col_main:
         gekozen_optie = st.radio("Welk product zit er in deze trein?", ["UN 1202 (Diesel/Gasoil)", "UN 1863 (Jet Fuel)"], horizontal=True)
         un_keuze = gekozen_optie.split(" ")[1] 
     
-    # Dynamisch wisselen tussen PDF en Excel filters
     is_strabag = "Strabag" in keuze_bron
     file_type = ["xlsx", "xls"] if is_strabag else ["pdf"]
     label_text = "Sleep de Strabag Excel in dit vak" if is_strabag else f"Sleep de {keuze_bron} PDF in dit vak"
@@ -382,13 +377,13 @@ with col_main:
     st.write(f"### 📂 Stap 2: Upload de {keuze_bron} {'Excel' if is_strabag else 'PDF'}")
     upped = st.file_uploader(label_text, type=file_type)
 
-# 🎨 4. SFEERBEELD (Uw originele layout-blok, exact behouden!)
+# 🎨 4. SFEERBEELD
 if not upped:
     st.markdown("---")
     col_img_links, col_img_midden, col_img_rechts = st.columns([2, 3, 2])
     with col_img_midden:
         try:
-            st.image("loco.png", caption="Certus Rail Solutions", use_container_width=True)
+            st.image("logo.png", caption="Certus Rail Solutions", use_container_width=True)
         except:
             st.write("") 
 
@@ -397,7 +392,7 @@ st.markdown("---")
 # 🎨 5. VERWERKING & DOWNLOAD
 if upped:
     df = pd.DataFrame()
-    if keuze_bron == "RTB":
+    if keuze_bron in ["RTB", "Burando"]:
         df = rtb_pdf_naar_railcube(upped)
     elif keuze_bron == "Douglas Terminal":
         df = douglas_pdf_naar_railcube(upped, un_keuze)
