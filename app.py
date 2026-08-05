@@ -75,7 +75,7 @@ with st.sidebar:
     st.write("3. **Controleer** de tabel.")
     st.write("4. **Download** de Excel voor RailCube.")
     st.markdown("---")
-    st.caption("Operationele Tool v4.7 - Strabag Excel Support")
+    st.caption("Operationele Tool v4.7 - Burando & Strabag Excel Support")
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
 headers = [
@@ -93,7 +93,7 @@ headers = [
     "UN Nummer"
 ]
 
-# --- MOTOR 1: RTB & BURANDO CONVERTER ---
+# --- MOTOR 1: RTB CONVERTER ---
 def rtb_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
@@ -147,7 +147,7 @@ def rtb_pdf_naar_railcube(pdf_file):
                         'Lengte': lengte_dm / 10.0, 'Assen': assen, 'RemP': rem_p_kg / 1000.0, 'UN': un_nr
                     })
     except Exception as e:
-        st.error(f"Fout bij verwerking bestand: {e}")
+        st.error(f"Fout bij verwerking RTB: {e}")
         return pd.DataFrame()
 
     if not wagons:
@@ -353,16 +353,81 @@ def strabag_excel_naar_railcube(excel_file):
         st.error(f"Fout bij verwerking Strabag Excel: {e}")
         return pd.DataFrame()
 
+# --- MOTOR 5: BURANDO EXCEL CONVERTER ---
+def burando_excel_naar_railcube(excel_file):
+    try:
+        xl = pd.ExcelFile(excel_file, engine='openpyxl')
+        target_sheet = None
+        for sheet in xl.sheet_names:
+            if "LAADLIJST" in sheet.upper() or "PETROL" in sheet.upper():
+                target_sheet = sheet
+                break
+        if not target_sheet:
+            target_sheet = xl.sheet_names[0]
+            
+        df_raw = xl.parse(sheet_name=target_sheet, header=None)
+        wagons = []
+        
+        for idx, row in df_raw.iterrows():
+            val_col_0 = str(row[0]).strip() if pd.notna(row[0]) else ""
+            if val_col_0.isdigit() and pd.notna(row[2]):
+                try:
+                    volgorde = int(val_col_0)
+                    wagon_raw = str(row[2]).strip()
+                    wagon_clean = re.sub(r'[\s-]', '', wagon_raw)
+                    
+                    if len(wagon_clean) < 11:
+                        continue
+                        
+                    tarra_kg = float(str(row[4]).replace(',', '.').strip()) if pd.notna(row[4]) else 0.0
+                    tarra_ton = tarra_kg / 1000.0
+                    
+                    max_laden_kg = float(str(row[8]).replace(',', '.').strip()) if pd.notna(row[8]) else 0.0
+                    max_laden_ton = max_laden_kg / 1000.0
+                    
+                    bruto_ton = tarra_ton + max_laden_ton
+                    
+                    wagons.append({
+                        "Type": "Ketelwagen",
+                        "Volgorde": volgorde,
+                        "Kenteken": wagon_clean,
+                        "Netto": max_laden_ton,
+                        "Tarra": tarra_ton,
+                        "Bruto": bruto_ton,
+                        "Assen": 4
+                    })
+                except:
+                    continue
+                    
+        if not wagons:
+            return pd.DataFrame()
+            
+        df_result = pd.DataFrame(columns=headers)
+        for w in wagons:
+            row_dict = {
+                headers[0]: w['Type'],
+                headers[1]: w['Volgorde'],
+                headers[3]: w['Kenteken'],
+                headers[4]: w['Netto'],
+                headers[5]: w['Tarra'],
+                headers[6]: w['Bruto'],
+                headers[8]: w['Assen']
+            }
+            df_result = pd.concat([df_result, pd.DataFrame([row_dict])], ignore_index=True)
+        return df_result
+    except Exception as e:
+        st.error(f"Fout bij verwerking Burando Excel: {e}")
+        return pd.DataFrame()
+
 # 🎨 3. HOOFDSCHERM INRICHTING
 col_spacer1, col_main, col_spacer2 = st.columns([1, 2, 1])
 
 with col_main:
     st.title("RailCube PDF Converter")
-    st.info("👋 **Welkom!** Kies eerst de bron en upload daarna de PDF.")
+    st.info("👋 **Welkom!** Kies eerst de bron en upload daarna het bestand.")
     
     st.write("### 🏭 Stap 1: Kies het Type / De Bron")
-    # Burando is hier toegevoegd aan het keuzelijstje
-    keuze_bron = st.selectbox("Van welke partij of locatie is de PDF afkomstig?", ["RTB", "Burando", "Douglas Terminal", "Lineas", "Strabag (Excel)"])
+    keuze_bron = st.selectbox("Van welke partij of locatie is het bestand afkomstig?", ["RTB", "Burando", "Douglas Terminal", "Lineas", "Strabag (Excel)"])
     
     un_keuze = ""
     if keuze_bron == "Douglas Terminal":
@@ -370,11 +435,11 @@ with col_main:
         gekozen_optie = st.radio("Welk product zit er in deze trein?", ["UN 1202 (Diesel/Gasoil)", "UN 1863 (Jet Fuel)"], horizontal=True)
         un_keuze = gekozen_optie.split(" ")[1] 
     
-    is_strabag = "Strabag" in keuze_bron
-    file_type = ["xlsx", "xls"] if is_strabag else ["pdf"]
-    label_text = "Sleep de Strabag Excel in dit vak" if is_strabag else f"Sleep de {keuze_bron} PDF in dit vak"
+    is_excel = keuze_bron in ["Strabag (Excel)", "Burando"]
+    file_type = ["xlsx", "xls"] if is_excel else ["pdf"]
+    label_text = f"Sleep de {keuze_bron} {'Excel' if is_excel else 'PDF'} in dit vak"
     
-    st.write(f"### 📂 Stap 2: Upload de {keuze_bron} {'Excel' if is_strabag else 'PDF'}")
+    st.write(f"### 📂 Stap 2: Upload de {keuze_bron} {'Excel' if is_excel else 'PDF'}")
     upped = st.file_uploader(label_text, type=file_type)
 
 # 🎨 4. SFEERBEELD
@@ -392,13 +457,15 @@ st.markdown("---")
 # 🎨 5. VERWERKING & DOWNLOAD
 if upped:
     df = pd.DataFrame()
-    if keuze_bron in ["RTB", "Burando"]:
+    if keuze_bron == "RTB":
         df = rtb_pdf_naar_railcube(upped)
+    elif keuze_bron == "Burando":
+        df = burando_excel_naar_railcube(upped)
     elif keuze_bron == "Douglas Terminal":
         df = douglas_pdf_naar_railcube(upped, un_keuze)
     elif keuze_bron == "Lineas":
         df = lineas_pdf_naar_railcube(upped)
-    elif is_strabag:
+    elif keuze_bron == "Strabag (Excel)":
         df = strabag_excel_naar_railcube(upped)
 
     if not df.empty:
@@ -419,7 +486,7 @@ if upped:
         col_btn1, col_btn2, col_btn3 = st.columns([1, 2, 1])
         with col_btn2:
             st.write("### 💾 Stap 3: Download")
-            bestandsnaam = f"{keuze_bron.replace(' ', '_')}_RailCube_Import.xlsx"
+            bestandsnaam = f"{keuze_bron.replace(' ', '_').replace('(', '').replace(')', '')}_RailCube_Import.xlsx"
             
             st.download_button(
                 label="📥 Download Excel voor RailCube", 
