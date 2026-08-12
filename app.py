@@ -75,7 +75,7 @@ with st.sidebar:
     st.write("3. **Controleer** de tabel.")
     st.write("4. **Download** de Excel voor RailCube.")
     st.markdown("---")
-    st.caption("Operationele Tool v4.9 - Nieuwe Wagons, Burando & Strabag Support")
+    st.caption("Operationele Tool v5.0 - Nieuwe Wagons (Robuust), Burando & Strabag Support")
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
 headers = [
@@ -166,7 +166,7 @@ def rtb_pdf_naar_railcube(pdf_file):
     df_result = df_result.fillna("")
     return df_result
 
-# --- MOTOR 2: NIEUWE WAGONS CONVERTER ---
+# --- MOTOR 2: NIEUWE WAGONS CONVERTER (Volledig Robuust) ---
 def nieuwe_wagons_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
@@ -176,41 +176,52 @@ def nieuwe_wagons_pdf_naar_railcube(pdf_file):
         for page in reader.pages:
             text += page.extract_text() + "\n"
             
-        lines = text.split('\n')
-        for line in lines:
-            match = re.search(r'^\s*(\d+)\s+(\d{12})\s+(.*)', line)
-            if match:
-                pos = int(match.group(1))
-                w_nr = match.group(2)
-                rest_str = match.group(3)
-                
-                nums = re.findall(r'-?\d+', rest_str)
-                nums_int = [int(n) for n in nums]
-                
-                lengte_dm = float(nums_int[0]) if len(nums_int) > 0 else 199.0
-                netto_q = float(nums_int[1]) if len(nums_int) > 1 else 0.0
-                massa_tot_q = float(nums_int[2]) if len(nums_int) > 2 else 210.0
-                frein_t = float(nums_int[3]) if len(nums_int) > 3 else 21.0
-                handrem_t = float(nums_int[5]) if len(nums_int) > 5 else 23.0
-                
-                netto_ton = netto_q / 10.0
-                bruto_ton = massa_tot_q / 10.0
-                tarra_ton = bruto_ton - netto_ton
-                if tarra_ton <= 0:
-                    tarra_ton = bruto_ton
-                lengte_m = lengte_dm / 10.0
-                
-                wagons.append({
-                    "Volgorde": pos,
-                    "Kenteken": w_nr,
-                    "Netto": netto_ton,
-                    "Tarra": tarra_ton,
-                    "Bruto": bruto_ton,
-                    "Lengte": lengte_m,
-                    "RemP": frein_t,
-                    "RemHand": handrem_t,
-                    "Type": "Wagon"
-                })
+        # Maak de tekst schoon: verwijder alle enters en pipesteken zodat het één lange regel wordt
+        clean_text = re.sub(r'[\n\|]', ' ', text)
+        
+        # Zoek alle 12-cijferige wagonnummers in de tekst
+        matches = list(re.finditer(r'\b(\d{12})\b', clean_text))
+        
+        volgorde = 1
+        for i in range(len(matches)):
+            w_nr = matches[i].group(1)
+            
+            # Pak de tekst vanaf dit wagonnummer tot het volgende wagonnummer (of het einde)
+            start_idx = matches[i].end()
+            end_idx = matches[i+1].start() if i + 1 < len(matches) else len(clean_text)
+            chunk = clean_text[start_idx:end_idx]
+            
+            # Haal alle overige getallen uit dit tekstblokje
+            nums = re.findall(r'-?\d+', chunk)
+            nums_int = [int(n) for n in nums if len(n) < 10] # Negeer eventuele foutieve grote getallen
+            
+            # Waarden toewijzen op basis van de volgorde in de kolommen
+            lengte_dm = float(nums_int[0]) if len(nums_int) > 0 else 199.0
+            netto_q = float(nums_int[1]) if len(nums_int) > 1 else 0.0
+            massa_tot_q = float(nums_int[2]) if len(nums_int) > 2 else 210.0
+            frein_t = float(nums_int[3]) if len(nums_int) > 3 else 21.0
+            handrem_t = float(nums_int[5]) if len(nums_int) > 5 else 23.0
+            
+            netto_ton = netto_q / 10.0
+            bruto_ton = massa_tot_q / 10.0
+            tarra_ton = bruto_ton - netto_ton
+            if tarra_ton <= 0:
+                tarra_ton = bruto_ton
+            lengte_m = lengte_dm / 10.0
+            
+            wagons.append({
+                "Volgorde": volgorde,
+                "Kenteken": w_nr,
+                "Netto": netto_ton,
+                "Tarra": tarra_ton,
+                "Bruto": bruto_ton,
+                "Lengte": lengte_m,
+                "RemP": frein_t,
+                "RemHand": handrem_t,
+                "Type": "Wagon"
+            })
+            volgorde += 1
+            
     except Exception as e:
         st.error(f"Fout bij verwerking Nieuwe Wagons PDF: {e}")
         return pd.DataFrame()
