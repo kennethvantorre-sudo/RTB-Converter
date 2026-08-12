@@ -75,7 +75,7 @@ with st.sidebar:
     st.write("3. **Controleer** de tabel.")
     st.write("4. **Download** de Excel voor RailCube.")
     st.markdown("---")
-    st.caption("Operationele Tool v4.8 - Nieuwe Wagons, Burando & Strabag Support")
+    st.caption("Operationele Tool v4.9 - Nieuwe Wagons, Burando & Strabag Support")
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
 headers = [
@@ -97,6 +97,7 @@ headers = [
 def rtb_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
+        pdf_file.seek(0)
         reader = PyPDF2.PdfReader(pdf_file)
         text = ""
         for page in reader.pages:
@@ -165,10 +166,11 @@ def rtb_pdf_naar_railcube(pdf_file):
     df_result = df_result.fillna("")
     return df_result
 
-# --- MOTOR 2: NIEUWE WAGONS CONVERTER (Feilloos op basis van PDF screenshot) ---
+# --- MOTOR 2: NIEUWE WAGONS CONVERTER ---
 def nieuwe_wagons_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
+        pdf_file.seek(0)
         reader = PyPDF2.PdfReader(pdf_file)
         text = ""
         for page in reader.pages:
@@ -238,6 +240,7 @@ def nieuwe_wagons_pdf_naar_railcube(pdf_file):
 def douglas_pdf_naar_railcube(pdf_file, un_code):
     wagons = []
     try:
+        pdf_file.seek(0)
         reader = PyPDF2.PdfReader(pdf_file)
         text = ""
         for page in reader.pages:
@@ -283,6 +286,7 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
 def lineas_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
+        pdf_file.seek(0)
         reader = PyPDF2.PdfReader(pdf_file)
         text = ""
         for page in reader.pages:
@@ -338,6 +342,7 @@ def lineas_pdf_naar_railcube(pdf_file):
 # --- MOTOR 5: STRABAG EXCEL CONVERTER ---
 def strabag_excel_naar_railcube(excel_file):
     try:
+        excel_file.seek(0)
         xl = pd.ExcelFile(excel_file, engine='openpyxl')
         target_sheet = None
         for sheet in xl.sheet_names:
@@ -400,6 +405,7 @@ def strabag_excel_naar_railcube(excel_file):
 # --- MOTOR 6: BURANDO EXCEL CONVERTER ---
 def burando_excel_naar_railcube(excel_file):
     try:
+        excel_file.seek(0)
         xl = pd.ExcelFile(excel_file, engine='openpyxl')
         target_sheet = None
         for sheet in xl.sheet_names:
