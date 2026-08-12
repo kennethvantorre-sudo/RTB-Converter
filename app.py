@@ -75,7 +75,7 @@ with st.sidebar:
     st.write("3. **Controleer** de tabel.")
     st.write("4. **Download** de Excel voor RailCube.")
     st.markdown("---")
-    st.caption("Operationele Tool v5.1 - Nieuwe Wagons, Burando & Strabag Support")
+    st.caption("Operationele Tool v5.2 - Nieuwe Wagons (Excel), Burando & Strabag Support")
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
 headers = [
@@ -166,88 +166,86 @@ def rtb_pdf_naar_railcube(pdf_file):
     df_result = df_result.fillna("")
     return df_result
 
-# --- MOTOR 2: NIEUWE WAGONS CONVERTER (Volledig Robuust + Assen) ---
-def nieuwe_wagons_pdf_naar_railcube(pdf_file):
-    wagons = []
+# --- MOTOR 2: NIEUWE WAGONS CONVERTER (EXCEL VERSIE) ---
+def nieuwe_wagons_excel_naar_railcube(excel_file):
     try:
-        pdf_file.seek(0)
-        reader = PyPDF2.PdfReader(pdf_file)
-        text = ""
-        for page in reader.pages:
-            text += page.extract_text() + "\n"
-            
-        # Maak de tekst schoon: verwijder alle enters en pipesteken zodat het één lange regel wordt
-        clean_text = re.sub(r'[\n\|]', ' ', text)
+        excel_file.seek(0)
+        xl = pd.ExcelFile(excel_file, engine='openpyxl')
+        # We pakken gewoon het eerste tabblad
+        df_raw = xl.parse(sheet_name=xl.sheet_names[0], header=None)
         
-        # Zoek alle 12-cijferige wagonnummers in de tekst
-        matches = list(re.finditer(r'\b(\d{12})\b', clean_text))
-        
-        volgorde = 1
-        for i in range(len(matches)):
-            w_nr = matches[i].group(1)
+        wagons = []
+        for idx, row in df_raw.iterrows():
+            val_col_0 = str(row[0]).strip() if pd.notna(row[0]) else ""
+            # We zoeken naar de regels die starten met een volgnummer (kolom A)
+            if val_col_0.isdigit() and pd.notna(row[1]):
+                try:
+                    volgorde = int(val_col_0)
+                    wagon_raw = str(row[1]).strip()
+                    # We maken het wagonnummer proper door enkel de cijfers te houden
+                    wagon_clean = "".join(filter(str.isdigit, wagon_raw))
+                    
+                    if len(wagon_clean) < 11:
+                        continue
+                        
+                    # Gegevens ophalen uit de specifieke kolommen van het Excel bestand
+                    lengte_dm = float(str(row[2]).replace(',', '.').strip()) if pd.notna(row[2]) else 199.0
+                    netto_q = float(str(row[3]).replace(',', '.').strip()) if pd.notna(row[3]) else 0.0
+                    massa_tot_q = float(str(row[4]).replace(',', '.').strip()) if pd.notna(row[4]) else 210.0
+                    frein_t = float(str(row[5]).replace(',', '.').strip()) if pd.notna(row[5]) else 21.0
+                    handrem_t = float(str(row[7]).replace(',', '.').strip()) if pd.notna(row[7]) else 23.0
+                    
+                    # Omrekenen van quintals (q) naar tonnen (delen door 10)
+                    netto_ton = netto_q / 10.0
+                    bruto_ton = massa_tot_q / 10.0
+                    tarra_ton = bruto_ton - netto_ton
+                    
+                    # Zekerheidscheck: tarra mag nooit 0 of negatief zijn
+                    if tarra_ton <= 0:
+                        tarra_ton = bruto_ton
+                        
+                    # Omrekenen van decimeter naar meter
+                    lengte_m = lengte_dm / 10.0
+                    
+                    wagons.append({
+                        "Volgorde": volgorde,
+                        "Kenteken": wagon_clean,
+                        "Netto": netto_ton,
+                        "Tarra": tarra_ton,
+                        "Bruto": bruto_ton,
+                        "Lengte": lengte_m,
+                        "Assen": 4, 
+                        "RemP": frein_t,
+                        "RemHand": handrem_t,
+                        "Type": "Wagon"
+                    })
+                except Exception as row_e:
+                    continue
+                    
+        if not wagons:
+            return pd.DataFrame()
             
-            # Pak de tekst vanaf dit wagonnummer tot het volgende wagonnummer (of het einde)
-            start_idx = matches[i].end()
-            end_idx = matches[i+1].start() if i + 1 < len(matches) else len(clean_text)
-            chunk = clean_text[start_idx:end_idx]
+        df_result = pd.DataFrame(columns=headers)
+        for w in wagons:
+            row_dict = {
+                headers[0]: w['Type'],
+                headers[1]: w['Volgorde'],
+                headers[3]: w['Kenteken'],
+                headers[4]: w['Netto'],
+                headers[5]: w['Tarra'],
+                headers[6]: w['Bruto'],
+                headers[7]: w['Lengte'],
+                headers[8]: w['Assen'],
+                headers[12]: w['RemP'],
+                headers[10]: w['RemHand']
+            }
+            df_result = pd.concat([df_result, pd.DataFrame([row_dict])], ignore_index=True)
             
-            # Haal alle overige getallen uit dit tekstblokje
-            nums = re.findall(r'-?\d+', chunk)
-            nums_int = [int(n) for n in nums if len(n) < 10] # Negeer eventuele foutieve grote getallen
-            
-            # Waarden toewijzen op basis van de volgorde in de kolommen
-            lengte_dm = float(nums_int[0]) if len(nums_int) > 0 else 199.0
-            netto_q = float(nums_int[1]) if len(nums_int) > 1 else 0.0
-            massa_tot_q = float(nums_int[2]) if len(nums_int) > 2 else 210.0
-            frein_t = float(nums_int[3]) if len(nums_int) > 3 else 21.0
-            handrem_t = float(nums_int[5]) if len(nums_int) > 5 else 23.0
-            
-            netto_ton = netto_q / 10.0
-            bruto_ton = massa_tot_q / 10.0
-            tarra_ton = bruto_ton - netto_ton
-            if tarra_ton <= 0:
-                tarra_ton = bruto_ton
-            lengte_m = lengte_dm / 10.0
-            
-            wagons.append({
-                "Volgorde": volgorde,
-                "Kenteken": w_nr,
-                "Netto": netto_ton,
-                "Tarra": tarra_ton,
-                "Bruto": bruto_ton,
-                "Lengte": lengte_m,
-                "Assen": 4, # Standaard op 4 gezet
-                "RemP": frein_t,
-                "RemHand": handrem_t,
-                "Type": "Wagon"
-            })
-            volgorde += 1
-            
+        return df_result
     except Exception as e:
-        st.error(f"Fout bij verwerking Nieuwe Wagons PDF: {e}")
+        st.error(f"Fout bij verwerking Nieuwe Wagons Excel: {e}")
         return pd.DataFrame()
 
-    if not wagons:
-        return pd.DataFrame()
-        
-    df_result = pd.DataFrame(columns=headers)
-    for w in wagons:
-        row = {
-            headers[0]: w['Type'],
-            headers[1]: w['Volgorde'],
-            headers[3]: w['Kenteken'],
-            headers[4]: w['Netto'],
-            headers[5]: w['Tarra'],
-            headers[6]: w['Bruto'],
-            headers[7]: w['Lengte'],
-            headers[8]: w['Assen'],
-            headers[12]: w['RemP'],
-            headers[10]: w['RemHand']
-        }
-        df_result = pd.concat([df_result, pd.DataFrame([row])], ignore_index=True)
-        
-    df_result = df_result.fillna("")
-    return df_result
 
 # --- MOTOR 3: DOUGLAS CONVERTER ---
 def douglas_pdf_naar_railcube(pdf_file, un_code):
@@ -481,7 +479,7 @@ with col_main:
         gekozen_optie = st.radio("Welk product zit er in deze trein?", ["UN 1202 (Diesel/Gasoil)", "UN 1863 (Jet Fuel)"], horizontal=True)
         un_keuze = gekozen_optie.split(" ")[1] 
     
-    is_excel = keuze_bron in ["Strabag (Excel)", "Burando"]
+    is_excel = keuze_bron in ["Strabag (Excel)", "Burando", "Nieuwe Wagons"]
     file_type = ["xlsx", "xls"] if is_excel else ["pdf"]
     label_text = f"Sleep de {keuze_bron} {'Excel' if is_excel else 'PDF'} in dit vak"
     
@@ -506,7 +504,7 @@ if upped:
     if keuze_bron == "RTB":
         df = rtb_pdf_naar_railcube(upped)
     elif keuze_bron == "Nieuwe Wagons":
-        df = nieuwe_wagons_pdf_naar_railcube(upped)
+        df = nieuwe_wagons_excel_naar_railcube(upped)
     elif keuze_bron == "Burando":
         df = burando_excel_naar_railcube(upped)
     elif keuze_bron == "Douglas Terminal":
