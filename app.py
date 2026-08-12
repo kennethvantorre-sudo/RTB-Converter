@@ -165,7 +165,7 @@ def rtb_pdf_naar_railcube(pdf_file):
     df_result = df_result.fillna("")
     return df_result
 
-# --- MOTOR 2: NIEUWE WAGONS CONVERTER ---
+# --- MOTOR 2: NIEUWE WAGONS CONVERTER (Feilloos op basis van PDF screenshot) ---
 def nieuwe_wagons_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
@@ -175,19 +175,21 @@ def nieuwe_wagons_pdf_naar_railcube(pdf_file):
             text += page.extract_text() + "\n"
             
         lines = text.split('\n')
-        volgorde = 1
         for line in lines:
-            wagon_match = re.search(r'\b(\d{12})\b', line)
-            if wagon_match:
-                w_nr = wagon_match.group(1)
-                nums = re.findall(r'-?\d+', line)
-                nums_clean = [int(n) for n in nums if len(n) < 10]
+            match = re.search(r'^\s*(\d+)\s+(\d{12})\s+(.*)', line)
+            if match:
+                pos = int(match.group(1))
+                w_nr = match.group(2)
+                rest_str = match.group(3)
                 
-                lengte_dm = float(nums_clean[0]) if len(nums_clean) > 0 else 199.0
-                netto_q = float(nums_clean[1]) if len(nums_clean) > 1 else 0.0
-                massa_tot_q = float(nums_clean[2]) if len(nums_clean) > 2 else 210.0
-                frein_t = float(nums_clean[3]) if len(nums_clean) > 3 else 21.0
-                handrem_t = float(nums_clean[5]) if len(nums_clean) > 5 else 23.0
+                nums = re.findall(r'-?\d+', rest_str)
+                nums_int = [int(n) for n in nums]
+                
+                lengte_dm = float(nums_int[0]) if len(nums_int) > 0 else 199.0
+                netto_q = float(nums_int[1]) if len(nums_int) > 1 else 0.0
+                massa_tot_q = float(nums_int[2]) if len(nums_int) > 2 else 210.0
+                frein_t = float(nums_int[3]) if len(nums_int) > 3 else 21.0
+                handrem_t = float(nums_int[5]) if len(nums_int) > 5 else 23.0
                 
                 netto_ton = netto_q / 10.0
                 bruto_ton = massa_tot_q / 10.0
@@ -197,7 +199,7 @@ def nieuwe_wagons_pdf_naar_railcube(pdf_file):
                 lengte_m = lengte_dm / 10.0
                 
                 wagons.append({
-                    "Volgorde": volgorde,
+                    "Volgorde": pos,
                     "Kenteken": w_nr,
                     "Netto": netto_ton,
                     "Tarra": tarra_ton,
@@ -207,7 +209,6 @@ def nieuwe_wagons_pdf_naar_railcube(pdf_file):
                     "RemHand": handrem_t,
                     "Type": "Wagon"
                 })
-                volgorde += 1
     except Exception as e:
         st.error(f"Fout bij verwerking Nieuwe Wagons PDF: {e}")
         return pd.DataFrame()
