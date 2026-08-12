@@ -75,7 +75,7 @@ with st.sidebar:
     st.write("3. **Controleer** de tabel.")
     st.write("4. **Download** de Excel voor RailCube.")
     st.markdown("---")
-    st.caption("Operationele Tool v5.0 - Nieuwe Wagons (Robuust), Burando & Strabag Support")
+    st.caption("Operationele Tool v5.1 - Nieuwe Wagons, Burando & Strabag Support")
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
 headers = [
@@ -166,7 +166,7 @@ def rtb_pdf_naar_railcube(pdf_file):
     df_result = df_result.fillna("")
     return df_result
 
-# --- MOTOR 2: NIEUWE WAGONS CONVERTER (Volledig Robuust) ---
+# --- MOTOR 2: NIEUWE WAGONS CONVERTER (Volledig Robuust + Assen) ---
 def nieuwe_wagons_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
@@ -216,6 +216,7 @@ def nieuwe_wagons_pdf_naar_railcube(pdf_file):
                 "Tarra": tarra_ton,
                 "Bruto": bruto_ton,
                 "Lengte": lengte_m,
+                "Assen": 4, # Standaard op 4 gezet
                 "RemP": frein_t,
                 "RemHand": handrem_t,
                 "Type": "Wagon"
@@ -239,6 +240,7 @@ def nieuwe_wagons_pdf_naar_railcube(pdf_file):
             headers[5]: w['Tarra'],
             headers[6]: w['Bruto'],
             headers[7]: w['Lengte'],
+            headers[8]: w['Assen'],
             headers[12]: w['RemP'],
             headers[10]: w['RemHand']
         }
