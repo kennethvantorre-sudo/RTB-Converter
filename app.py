@@ -75,7 +75,7 @@ with st.sidebar:
     st.write("3. **Controleer** de tabel.")
     st.write("4. **Download** de Excel voor RailCube.")
     st.markdown("---")
-    st.caption("Operationele Tool v4.7 - Burando & Strabag Excel Support")
+    st.caption("Operationele Tool v4.8 - Nieuwe Wagons, Burando & Strabag Support")
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
 headers = [
@@ -165,7 +165,70 @@ def rtb_pdf_naar_railcube(pdf_file):
     df_result = df_result.fillna("")
     return df_result
 
-# --- MOTOR 2: DOUGLAS CONVERTER ---
+# --- MOTOR 2: NIEUWE WAGONS CONVERTER ---
+def nieuwe_wagons_pdf_naar_railcube(pdf_file):
+    wagons = []
+    try:
+        reader = PyPDF2.PdfReader(pdf_file)
+        text = ""
+        for page in reader.pages:
+            text += page.extract_text() + "\n"
+            
+        lines = text.split('\n')
+        for line in lines:
+            match = re.search(r'^\s*(\d+)\s+(\d{12})\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)(?:\s+(-?\d+))?', line)
+            if match:
+                pos = int(match.group(1))
+                w_nr = match.group(2)
+                lengte_dm = float(match.group(3))
+                netto_q = float(match.group(4))
+                massa_tot_q = float(match.group(5))
+                frein_t = float(match.group(6))
+                vitesse = float(match.group(7))
+                handrem_t = float(match.group(8)) if match.group(8) else 0.0
+                
+                netto_ton = netto_q / 10.0
+                bruto_ton = massa_tot_q / 10.0
+                tarra_ton = bruto_ton - netto_ton
+                lengte_m = lengte_dm / 10.0
+                
+                wagons.append({
+                    "Volgorde": pos,
+                    "Kenteken": w_nr,
+                    "Netto": netto_ton,
+                    "Tarra": tarra_ton,
+                    "Bruto": bruto_ton,
+                    "Lengte": lengte_m,
+                    "RemP": frein_t,
+                    "RemHand": handrem_t,
+                    "Type": "Wagon"
+                })
+    except Exception as e:
+        st.error(f"Fout bij verwerking Nieuwe Wagons PDF: {e}")
+        return pd.DataFrame()
+
+    if not wagons:
+        return pd.DataFrame()
+        
+    df_result = pd.DataFrame(columns=headers)
+    for w in wagons:
+        row = {
+            headers[0]: w['Type'],
+            headers[1]: w['Volgorde'],
+            headers[3]: w['Kenteken'],
+            headers[4]: w['Netto'],
+            headers[5]: w['Tarra'],
+            headers[6]: w['Bruto'],
+            headers[7]: w['Lengte'],
+            headers[12]: w['RemP'],
+            headers[10]: w['RemHand']
+        }
+        df_result = pd.concat([df_result, pd.DataFrame([row])], ignore_index=True)
+        
+    df_result = df_result.fillna("")
+    return df_result
+
+# --- MOTOR 3: DOUGLAS CONVERTER ---
 def douglas_pdf_naar_railcube(pdf_file, un_code):
     wagons = []
     try:
@@ -213,7 +276,7 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
     df_result = df_result.fillna("")
     return df_result
 
-# --- MOTOR 3: LINEAS CONVERTER ---
+# --- MOTOR 4: LINEAS CONVERTER ---
 def lineas_pdf_naar_railcube(pdf_file):
     wagons = []
     try:
@@ -272,7 +335,7 @@ def lineas_pdf_naar_railcube(pdf_file):
     df_result = df_result.fillna("")
     return df_result
 
-# --- MOTOR 4: STRABAG EXCEL CONVERTER ---
+# --- MOTOR 5: STRABAG EXCEL CONVERTER ---
 def strabag_excel_naar_railcube(excel_file):
     try:
         xl = pd.ExcelFile(excel_file, engine='openpyxl')
@@ -353,7 +416,7 @@ def strabag_excel_naar_railcube(excel_file):
         st.error(f"Fout bij verwerking Strabag Excel: {e}")
         return pd.DataFrame()
 
-# --- MOTOR 5: BURANDO EXCEL CONVERTER (Gecorrigeerd voor lege wagens) ---
+# --- MOTOR 6: BURANDO EXCEL CONVERTER ---
 def burando_excel_naar_railcube(excel_file):
     try:
         xl = pd.ExcelFile(excel_file, engine='openpyxl')
@@ -379,13 +442,11 @@ def burando_excel_naar_railcube(excel_file):
                     if len(wagon_clean) < 11:
                         continue
                         
-                    # Tarra in kg naar ton omzetten
                     tarra_kg = float(str(row[4]).replace(',', '.').strip()) if pd.notna(row[4]) else 0.0
                     tarra_ton = tarra_kg / 1000.0
                     
-                    # Lege wagons hebben een netto lading van 0 ton!
                     netto_ton = 0.0
-                    bruto_ton = tarra_ton  # Bruto van een leeg voertuig is gelijk aan de tarra
+                    bruto_ton = tarra_ton
                     
                     wagons.append({
                         "Type": "Ketelwagen",
@@ -427,7 +488,7 @@ with col_main:
     st.info("👋 **Welkom!** Kies eerst de bron en upload daarna het bestand.")
     
     st.write("### 🏭 Stap 1: Kies het Type / De Bron")
-    keuze_bron = st.selectbox("Van welke partij of locatie is het bestand afkomstig?", ["RTB", "Burando", "Douglas Terminal", "Lineas", "Strabag (Excel)"])
+    keuze_bron = st.selectbox("Van welke partij of locatie is het bestand afkomstig?", ["RTB", "Nieuwe Wagons", "Burando", "Douglas Terminal", "Lineas", "Strabag (Excel)"])
     
     un_keuze = ""
     if keuze_bron == "Douglas Terminal":
@@ -459,6 +520,8 @@ if upped:
     df = pd.DataFrame()
     if keuze_bron == "RTB":
         df = rtb_pdf_naar_railcube(upped)
+    elif keuze_bron == "Nieuwe Wagons":
+        df = nieuwe_wagons_pdf_naar_railcube(upped)
     elif keuze_bron == "Burando":
         df = burando_excel_naar_railcube(upped)
     elif keuze_bron == "Douglas Terminal":
