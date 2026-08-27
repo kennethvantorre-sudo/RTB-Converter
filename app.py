@@ -11,6 +11,24 @@ st.set_page_config(
 )
 
 
+# --- 🛡️ UIC LUHN CHECKSUM VALIDATOR ---
+def is_geldig_uic_nummer(wagon_12cijfers: str) -> bool:
+  """Controleert of een 12-cijferig nummer voldoet aan het officiële UIC Luhn-controlecijfer."""
+  if not wagon_12cijfers.isdigit() or len(wagon_12cijfers) != 12:
+    return False
+
+  digits = [int(d) for d in wagon_12cijfers]
+  weights = [2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2]
+
+  total_sum = 0
+  for d, w in zip(digits[:11], weights):
+    prod = d * w
+    total_sum += (prod // 10) + (prod % 10)
+
+  berekend_controlecijfer = (10 - (total_sum % 10)) % 10
+  return berekend_controlecijfer == digits[11]
+
+
 # --- ✨ MAGISCHE START ANIMATIE ✨ ---
 def speel_certus_animatie():
   if "animatie_gespeeld" not in st.session_state:
@@ -80,8 +98,7 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v5.3 - Geüpdatete Douglas Terminal Parser & Multi-Source"
-      " Support"
+      "Operationele Tool v5.4 - Ingebouwde UIC Luhn-validatie & Douglas Fix"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
@@ -150,6 +167,9 @@ def rtb_pdf_naar_railcube(pdf_file):
         )
         w_type = match.group(6)
         rest_van_regel = match.group(7)
+
+        if not is_geldig_uic_nummer(w_nr):
+          continue
 
         un_match = re.search(r"UN\s*(\d{4})", line)
         un_nr = un_match.group(1) if un_match else ""
@@ -237,7 +257,7 @@ def nieuwe_wagons_excel_naar_railcube(excel_file):
           wagon_raw = str(row[1]).strip()
           wagon_clean = "".join(filter(str.isdigit, wagon_raw))
 
-          if len(wagon_clean) < 11:
+          if len(wagon_clean) != 12:
             continue
 
           lengte_dm = (
@@ -313,7 +333,7 @@ def nieuwe_wagons_excel_naar_railcube(excel_file):
     return pd.DataFrame()
 
 
-# --- MOTOR 3: DOUGLAS CONVERTER (VERNIEUWD) ---
+# --- MOTOR 3: DOUGLAS CONVERTER ---
 def douglas_pdf_naar_railcube(pdf_file, un_code):
   wagons = []
   try:
@@ -325,14 +345,13 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
       if page_txt:
         full_text += page_txt + "\n"
 
-    # Automatische product-/UN-herkenning indien niet handmatig geselecteerd
+    # Automatische productdetectie
     if not un_code:
       if "JET" in full_text.upper() or "SAF" in full_text.upper():
         un_code = "1863"
       elif "DIESEL" in full_text.upper() or "GASOIL" in full_text.upper():
         un_code = "1202"
 
-    # Tekst normaliseren tegen niet-standaard spaties en koppeltekens
     cleaned_text = (
         full_text.replace("\xa0", " ")
         .replace("–", "-")
@@ -348,23 +367,30 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
           or "Totals" in line
           or "Wagon-number" in line
           or "Density" in line
+          or "dated" in line
       ):
         continue
 
-      # Zoek naar 12-cijferig wagonnummer (bv: 37 84 7836 897-0)
+      # Zoek specifiek naar het 12-cijferige wagonnummer
       wagon_match = re.search(
-          r"(\d{2}[\s\.]*\d{2}[\s\.]*\d{4}[\s\.]*\d{3}[\s\-\.]*\d)", line
+          r"\b(3\d\s*\d{2}\s*\d{4}\s*\d{3}[\s\-]\d)\b", line
       )
+      if not wagon_match:
+        wagon_match = re.search(
+            r"(\d{2}\s*\d{2}\s*\d{4}\s*\d{3}[\s\-]\d)", line
+        )
+
       if not wagon_match:
         continue
 
       wagon_raw = wagon_match.group(1)
       wagon_clean = re.sub(r"[\s\.\-]", "", wagon_raw)
 
-      if len(wagon_clean) != 12:
+      # Validatie: exact 12 cijfers én correct UIC Luhn-controlecijfer
+      if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
         continue
 
-      # Extract gewichten uit het resterende deel van de regel na het wagonnummer
+      # Extraheer gewichten na het wagonnummer
       rest_line = line[wagon_match.end() :]
       num_matches = re.findall(r"\b\d+(?:[.,]\d+)?\b", rest_line)
 
@@ -440,6 +466,9 @@ def lineas_pdf_naar_railcube(pdf_file):
       wagon_match = wagon_pattern.search(line)
       if wagon_match:
         wagon_nr = wagon_match.group(0).replace(" ", "").replace("-", "")
+        if not is_geldig_uic_nummer(wagon_nr):
+          continue
+
         un_nr = "1202" if "1202" in line else ""
         lading = 0.0
 
@@ -509,7 +538,7 @@ def strabag_excel_naar_railcube(excel_file):
           d5 = str(row[5]).split(".")[0].strip()
           wagon_nr = f"{d1}{d2}{d3}{d4}{d5}"
 
-          if len(wagon_nr) < 11:
+          if len(wagon_nr) != 12:
             continue
 
           wagon_type = str(row[6]).strip() if pd.notna(row[6]) else "Kgs"
@@ -603,7 +632,7 @@ def burando_excel_naar_railcube(excel_file):
           volgorde = int(val_col_0)
           wagon_raw = str(row[2]).strip()
           wagon_clean = re.sub(r"[\s-]", "", wagon_raw)
-          if len(wagon_clean) < 11:
+          if len(wagon_clean) != 12:
             continue
 
           tarra_kg = (
@@ -656,10 +685,10 @@ with col_main:
   keuze_bron = st.selectbox(
       "Van welke partij of locatie is het bestand afkomstig?",
       [
+          "Douglas Terminal",
           "RTB",
           "Nieuwe Wagons",
           "Burando",
-          "Douglas Terminal",
           "Lineas",
           "Strabag (Excel)",
       ],
@@ -716,7 +745,7 @@ if upped:
 
   if not df.empty:
     st.success(
-        f"✅ Succes! Er zijn **{len(df)} wagens** klaar voor import vanuit de"
+        f"✅ Succes! Er zijn **{len(df)} wagens** klaargezet voor import vanuit de"
         f" {keuze_bron} lijst."
     )
     st.write("### 📊 Voorbeeld van de Export")
