@@ -121,7 +121,7 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v5.7 - UIC Luhn-validatie & Lineas Non-Hermes"
+      "Operationele Tool v5.8 - UIC Luhn-validatie & Lineas Non-Hermes"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
@@ -659,6 +659,8 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
       df_raw = xl.parse(sheet_name=xl.sheet_names[0], header=None, dtype=str)
 
     wagons = []
+    waarschuwingen = []
+
     for idx, row in df_raw.iterrows():
       col_0 = str(row[0]).strip() if len(row) > 0 and pd.notna(row[0]) else ""
       if not col_0.isdigit():
@@ -671,12 +673,24 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
 
       volgorde = int(col_0)
       wagon_raw = str(row[1]).strip() if len(row) > 1 and pd.notna(row[1]) else ""
-      wagon_clean = re.sub(r"\D", "", wagon_raw)
-
-      if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
+      if not wagon_raw:
         continue
 
-      # Kolom 7 (5b): UN Code (bv. 1202, 1863, 1965)
+      # Detecteer Excel wetenschappelijke notatie (bv. 3,58078E+11)
+      if "E+" in wagon_raw.upper():
+        waarschuwingen.append(
+            f"Rij {volgorde}: wagonnummer `{wagon_raw}` is door Excel afgekapt in wetenschappelijke notatie (laatste 6 cijfers zijn verloren gegaan bij opslaan als CSV)."
+        )
+        continue
+
+      wagon_clean = re.sub(r"\D", "", wagon_raw)
+      if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
+        waarschuwingen.append(
+            f"Rij {volgorde}: ongeldig 12-cijferig UIC-wagonnummer (`{wagon_raw}`)."
+        )
+        continue
+
+      # Kolom 7 (5b): UN Code (bv. 1202, 1863, 1005)
       un_raw = str(row[7]).strip() if len(row) > 7 and pd.notna(row[7]) else ""
       un_match = re.search(r"(\d{4})", un_raw)
       un_nr = un_match.group(1) if un_match else ""
@@ -766,6 +780,13 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
           "D4": d4_val,
           "UN": un_nr,
       })
+
+    if waarschuwingen:
+      st.warning(
+          "⚠️ **Overgeslagen rijen door ongeldige wagonnummers:**\n\n"
+          + "\n".join(f"- {w}" for w in waarschuwingen)
+          + "\n\n*Tip: Vraag het onbewerkte CSV-bestand op (zonder opslaan via Excel-standaardopmaak) zodat alle 12 cijfers behouden blijven.*"
+      )
 
     if not wagons:
       return pd.DataFrame()
@@ -908,5 +929,5 @@ if upped:
       )
   else:
     st.error(
-        f"❌ Geen geldige wagengegevens gevonden. Controleer of je een ingevuld **{keuze_bron}** bestand hebt geüpload."
+        f"❌ Geen geldige wagengegevens gevonden. Controleer of je een geldig ingevuld **{keuze_bron}** bestand hebt geüpload."
     )
