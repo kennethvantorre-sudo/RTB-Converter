@@ -29,6 +29,30 @@ def is_geldig_uic_nummer(wagon_12cijfers: str) -> bool:
   return berekend_controlecijfer == digits[11]
 
 
+# --- 🔢 HULPFUNCTIE EUROPESE GETALLEN ---
+def parse_eu_getal(val, is_duizendtal_punt: bool = False) -> float:
+  """Zet Europese getalnotaties (komma's, duizendtalpunten) veilig om naar float."""
+  if pd.isna(val):
+    return 0.0
+  s = str(val).strip().replace(" ", "")
+  if not s:
+    return 0.0
+
+  if "." in s and "," in s:
+    s = s.replace(".", "").replace(",", ".")
+  elif "," in s:
+    s = s.replace(",", ".")
+  elif "." in s and is_duizendtal_punt:
+    # Bv. '22.500' of '8.900.000' -> duizendtalscheidingsteken
+    if re.match(r"^\d{1,3}(\.\d{3})+$", s):
+      s = s.replace(".", "")
+
+  try:
+    return float(s)
+  except ValueError:
+    return 0.0
+
+
 # --- ✨ MAGISCHE START ANIMATIE ✨ ---
 def speel_certus_animatie():
   if "animatie_gespeeld" not in st.session_state:
@@ -98,7 +122,7 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v5.4 - Ingebouwde UIC Luhn-validatie & Douglas Fix"
+      "Operationele Tool v5.5 - Ingebouwde UIC Luhn-validatie & Lineas RID"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
@@ -371,7 +395,6 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
       ):
         continue
 
-      # Zoek specifiek naar het 12-cijferige wagonnummer
       wagon_match = re.search(
           r"\b(3\d\s*\d{2}\s*\d{4}\s*\d{3}[\s\-]\d)\b", line
       )
@@ -386,11 +409,9 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
       wagon_raw = wagon_match.group(1)
       wagon_clean = re.sub(r"[\s\.\-]", "", wagon_raw)
 
-      # Validatie: exact 12 cijfers én correct UIC Luhn-controlecijfer
       if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
         continue
 
-      # Extraheer gewichten na het wagonnummer
       rest_line = line[wagon_match.end() :]
       num_matches = re.findall(r"\b\d+(?:[.,]\d+)?\b", rest_line)
 
@@ -416,7 +437,6 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
               val = val / 1000.0
           parsed_numbers.append(val)
 
-        # Index 0 = Max Tonnage (bv. 68.50), Index 1 = Loaded Mass Vac (bv. 62.346)
         if len(parsed_numbers) >= 2:
           loaded_tonnes = parsed_numbers[1]
         elif len(parsed_numbers) == 1:
@@ -450,7 +470,7 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
   return pd.DataFrame(rows, columns=headers).fillna("")
 
 
-# --- MOTOR 4: LINEAS CONVERTER ---
+# --- MOTOR 4: LINEAS CONVERTER (PDF) ---
 def lineas_pdf_naar_railcube(pdf_file):
   wagons = []
   try:
@@ -674,6 +694,168 @@ def burando_excel_naar_railcube(excel_file):
     return pd.DataFrame()
 
 
+# --- MOTOR 7: LINEAS RID CONVERTER (NON-HERMES CSV / EXCEL) ---
+def lineas_rid_naar_railcube(uploaded_file):
+  try:
+    uploaded_file.seek(0)
+    filename = uploaded_file.name.lower()
+
+    if filename.endswith(".csv"):
+      try:
+        df_raw = pd.read_csv(
+            uploaded_file, sep=";", header=None, dtype=str, encoding="utf-8-sig"
+        )
+        if df_raw.shape[1] < 5:
+          uploaded_file.seek(0)
+          df_raw = pd.read_csv(
+              uploaded_file, sep=",", header=None, dtype=str, encoding="utf-8-sig"
+          )
+      except UnicodeDecodeError:
+        uploaded_file.seek(0)
+        df_raw = pd.read_csv(
+            uploaded_file, sep=";", header=None, dtype=str, encoding="latin-1"
+        )
+    else:
+      xl = pd.ExcelFile(uploaded_file, engine="openpyxl")
+      df_raw = xl.parse(sheet_name=xl.sheet_names[0], header=None, dtype=str)
+
+    wagons = []
+    for idx, row in df_raw.iterrows():
+      # Sla headerrijen (H1..H15) en kolomtitelrijen over
+      col_0 = str(row[0]).strip() if len(row) > 0 and pd.notna(row[0]) else ""
+      if not col_0.isdigit():
+        continue
+
+      # Rij 15 bevat de kolomnummers '1', '2', '3', '4a'... -> overslaan
+      col_3 = str(row[3]).strip() if len(row) > 3 and pd.notna(row[3]) else ""
+      if col_0 == "1" and col_3 == "4a":
+        continue
+
+      volgorde = int(col_0)
+      wagon_raw = str(row[1]).strip() if len(row) > 1 and pd.notna(row[1]) else ""
+      wagon_clean = re.sub(r"\D", "", wagon_raw)
+
+      if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
+        continue
+
+      # Kolom 7 (5b): UN Code (bv. 1202, 1863, 1965)
+      un_raw = str(row[7]).strip() if len(row) > 7 and pd.notna(row[7]) else ""
+      un_match = re.search(r"(\d{4})", un_raw)
+      un_nr = un_match.group(1) if un_match else ""
+
+      # Kolom 18 (9): TOTALE MASSA [kg], Kolom 19 (10): MASSA LADING [kg], Kolom 20 (11): GEREMDE MASSA [kg]
+      bruto_kg = (
+          parse_eu_getal(row[18], is_duizendtal_punt=True)
+          if len(row) > 18
+          else 0.0
+      )
+      netto_kg = (
+          parse_eu_getal(row[19], is_duizendtal_punt=True)
+          if len(row) > 19
+          else 0.0
+      )
+      rem_val = (
+          parse_eu_getal(row[20], is_duizendtal_punt=True)
+          if len(row) > 20
+          else 0.0
+      )
+
+      bruto_ton = round(bruto_kg / 1000.0, 3) if bruto_kg > 0 else 0.0
+      netto_ton = round(netto_kg / 1000.0, 3) if netto_kg > 0 else 0.0
+      tarra_ton = (
+          round(bruto_ton - netto_ton, 3)
+          if bruto_ton >= netto_ton and bruto_ton > 0
+          else 0.0
+      )
+
+      # Geremde massa staat in Non-Hermes in kg (bv. 28000 -> 28.0 t), maar als iemand al ton invult (< 200) behouden we die
+      rem_ton = (
+          round(rem_val / 1000.0, 3) if rem_val >= 200 else round(rem_val, 3)
+      )
+
+      # Kolom 21 (12): LENGTE [m]
+      lengte_m = (
+          parse_eu_getal(row[21], is_duizendtal_punt=False)
+          if len(row) > 21
+          else 0.0
+      )
+
+      # Kolom 22 (13): AANTAL ASSEN
+      assen_raw = (
+          str(row[22]).split(".")[0].strip()
+          if len(row) > 22 and pd.notna(row[22])
+          else ""
+      )
+      assen = int(assen_raw) if assen_raw.isdigit() else 4
+
+      # Kolom 23 (14): LAST C4S (kg)
+      c4_kg = (
+          parse_eu_getal(row[23], is_duizendtal_punt=True)
+          if len(row) > 23
+          else 0.0
+      )
+      c4_ton = round(c4_kg / 1000.0, 3) if c4_kg > 0 else ""
+
+      # Kolom 25 (16): TOEGELATEN SNELHEID
+      snelheid_raw = (
+          str(row[25]).split(".")[0].strip()
+          if len(row) > 25 and pd.notna(row[25])
+          else ""
+      )
+      snelheid = int(snelheid_raw) if snelheid_raw.isdigit() else ""
+
+      # Kolom 26 (17): D4 / E4
+      d4_raw = str(row[26]).strip() if len(row) > 26 and pd.notna(row[26]) else ""
+      if d4_raw:
+        d4_num = parse_eu_getal(d4_raw, is_duizendtal_punt=True)
+        d4_val = round(d4_num / 1000.0, 3) if d4_num >= 1000 else d4_raw
+      else:
+        d4_val = ""
+
+      wagon_type = "Ketelwagen" if un_nr else "Wagon"
+
+      wagons.append({
+          "Type": wagon_type,
+          "Volgorde": volgorde,
+          "Kenteken": wagon_clean,
+          "Netto": netto_ton,
+          "Tarra": tarra_ton,
+          "Bruto": bruto_ton,
+          "Lengte": lengte_m,
+          "Assen": assen,
+          "RemP": rem_ton,
+          "Snelheid": snelheid,
+          "C4": c4_ton,
+          "D4": d4_val,
+          "UN": un_nr,
+      })
+
+    if not wagons:
+      return pd.DataFrame()
+
+    rows = []
+    for w in wagons:
+      rows.append({
+          headers[0]: w["Type"],
+          headers[1]: w["Volgorde"],
+          headers[3]: w["Kenteken"],
+          headers[4]: w["Netto"],
+          headers[5]: w["Tarra"],
+          headers[6]: w["Bruto"],
+          headers[7]: w["Lengte"],
+          headers[8]: w["Assen"],
+          headers[14]: w["RemP"],
+          headers[16]: w["Snelheid"],
+          headers[17]: w["C4"],
+          headers[18]: w["D4"],
+          headers[19]: w["UN"],
+      })
+    return pd.DataFrame(rows, columns=headers).fillna("")
+  except Exception as e:
+    st.error(f"Fout bij verwerking Lineas RID: {e}")
+    return pd.DataFrame()
+
+
 # 🎨 3. HOOFDSCHERM INRICHTING
 col_spacer1, col_main, col_spacer2 = st.columns([1, 2, 1])
 
@@ -690,6 +872,7 @@ with col_main:
           "Nieuwe Wagons",
           "Burando",
           "Lineas",
+          "Lineas RID",
           "Strabag (Excel)",
       ],
   )
@@ -704,11 +887,19 @@ with col_main:
     )
     un_keuze = gekozen_optie.split(" ")[1]
 
-  is_excel = keuze_bron in ["Strabag (Excel)", "Burando", "Nieuwe Wagons"]
-  file_type = ["xlsx", "xls"] if is_excel else ["pdf"]
-  label_text = f"Sleep de {keuze_bron} {'Excel' if is_excel else 'PDF'} in dit vak"
+  if keuze_bron in ["Strabag (Excel)", "Burando", "Nieuwe Wagons"]:
+    file_type = ["xlsx", "xls"]
+    bestands_label = "Excel"
+  elif keuze_bron == "Lineas RID":
+    file_type = ["csv", "xlsx", "xls"]
+    bestands_label = "CSV / Excel"
+  else:
+    file_type = ["pdf"]
+    bestands_label = "PDF"
 
-  st.write(f"### 📂 Stap 2: Upload de {keuze_bron} {'Excel' if is_excel else 'PDF'}")
+  label_text = f"Sleep de {keuze_bron} {bestands_label} in dit vak"
+
+  st.write(f"### 📂 Stap 2: Upload de {keuze_bron} {bestands_label}")
   upped = st.file_uploader(label_text, type=file_type)
 
 # 🎨 4. SFEERBEELD
@@ -740,6 +931,8 @@ if upped:
     df = douglas_pdf_naar_railcube(upped, un_keuze)
   elif keuze_bron == "Lineas":
     df = lineas_pdf_naar_railcube(upped)
+  elif keuze_bron == "Lineas RID":
+    df = lineas_rid_naar_railcube(upped)
   elif keuze_bron == "Strabag (Excel)":
     df = strabag_excel_naar_railcube(upped)
 
@@ -781,5 +974,5 @@ if upped:
       )
   else:
     st.error(
-        f"❌ Geen gegevens gevonden. Controleer of je écht een geldig **{keuze_bron}** bestand hebt geüpload."
+        f"❌ Geen geldige wagengegevens gevonden. Controleer of je een ingevuld **{keuze_bron}** bestand hebt geüpload."
     )
