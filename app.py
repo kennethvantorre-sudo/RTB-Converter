@@ -43,7 +43,6 @@ def parse_eu_getal(val, is_duizendtal_punt: bool = False) -> float:
   elif "," in s:
     s = s.replace(",", ".")
   elif "." in s and is_duizendtal_punt:
-    # Bv. '22.500' of '8.900.000' -> duizendtalscheidingsteken
     if re.match(r"^\d{1,3}(\.\d{3})+$", s):
       s = s.replace(".", "")
 
@@ -122,7 +121,7 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v5.5 - Ingebouwde UIC Luhn-validatie & Lineas RID"
+      "Operationele Tool v5.7 - UIC Luhn-validatie & Lineas Non-Hermes"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
@@ -470,67 +469,7 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
   return pd.DataFrame(rows, columns=headers).fillna("")
 
 
-# --- MOTOR 4: LINEAS CONVERTER (PDF) ---
-def lineas_pdf_naar_railcube(pdf_file):
-  wagons = []
-  try:
-    pdf_file.seek(0)
-    reader = PyPDF2.PdfReader(pdf_file)
-    text = ""
-    for page in reader.pages:
-      text += page.extract_text() + "\n"
-
-    wagon_pattern = re.compile(r"\d{4}\s\d{4}\s\d{3}-\d")
-    volgorde = 1
-    for line in text.split("\n"):
-      wagon_match = wagon_pattern.search(line)
-      if wagon_match:
-        wagon_nr = wagon_match.group(0).replace(" ", "").replace("-", "")
-        if not is_geldig_uic_nummer(wagon_nr):
-          continue
-
-        un_nr = "1202" if "1202" in line else ""
-        lading = 0.0
-
-        if "28" in line:
-          remgewicht = 28
-        else:
-          rem_match = re.findall(r"\b\d{2}\b", line)
-          clean_rem = [
-              r for r in rem_match if r not in ["12", "30", str(volgorde)]
-          ]
-          remgewicht = int(clean_rem[0]) if clean_rem else 0
-
-        wagons.append({
-            "Volgorde": volgorde,
-            "Kenteken": wagon_nr,
-            "Netto": lading,
-            "RemP": remgewicht,
-            "UN": un_nr,
-            "Type": "Ketelwagen",
-        })
-        volgorde += 1
-  except Exception as e:
-    st.error(f"Fout bij verwerking Lineas: {e}")
-    return pd.DataFrame()
-
-  if not wagons:
-    return pd.DataFrame()
-
-  rows = []
-  for w in wagons:
-    rows.append({
-        headers[0]: w["Type"],
-        headers[1]: w["Volgorde"],
-        headers[3]: w["Kenteken"],
-        headers[4]: w["Netto"],
-        headers[14]: w["RemP"],
-        headers[19]: w["UN"],
-    })
-  return pd.DataFrame(rows, columns=headers).fillna("")
-
-
-# --- MOTOR 5: STRABAG EXCEL CONVERTER ---
+# --- MOTOR 4: STRABAG EXCEL CONVERTER ---
 def strabag_excel_naar_railcube(excel_file):
   try:
     excel_file.seek(0)
@@ -630,7 +569,7 @@ def strabag_excel_naar_railcube(excel_file):
     return pd.DataFrame()
 
 
-# --- MOTOR 6: BURANDO EXCEL CONVERTER ---
+# --- MOTOR 5: BURANDO EXCEL CONVERTER ---
 def burando_excel_naar_railcube(excel_file):
   try:
     excel_file.seek(0)
@@ -694,8 +633,8 @@ def burando_excel_naar_railcube(excel_file):
     return pd.DataFrame()
 
 
-# --- MOTOR 7: LINEAS RID CONVERTER (NON-HERMES CSV / EXCEL) ---
-def lineas_rid_naar_railcube(uploaded_file):
+# --- MOTOR 6: LINEAS NON-HERMES CONVERTER (CSV / EXCEL) ---
+def lineas_non_hermes_naar_railcube(uploaded_file):
   try:
     uploaded_file.seek(0)
     filename = uploaded_file.name.lower()
@@ -721,7 +660,6 @@ def lineas_rid_naar_railcube(uploaded_file):
 
     wagons = []
     for idx, row in df_raw.iterrows():
-      # Sla headerrijen (H1..H15) en kolomtitelrijen over
       col_0 = str(row[0]).strip() if len(row) > 0 and pd.notna(row[0]) else ""
       if not col_0.isdigit():
         continue
@@ -768,7 +706,6 @@ def lineas_rid_naar_railcube(uploaded_file):
           else 0.0
       )
 
-      # Geremde massa staat in Non-Hermes in kg (bv. 28000 -> 28.0 t), maar als iemand al ton invult (< 200) behouden we die
       rem_ton = (
           round(rem_val / 1000.0, 3) if rem_val >= 200 else round(rem_val, 3)
       )
@@ -852,7 +789,7 @@ def lineas_rid_naar_railcube(uploaded_file):
       })
     return pd.DataFrame(rows, columns=headers).fillna("")
   except Exception as e:
-    st.error(f"Fout bij verwerking Lineas RID: {e}")
+    st.error(f"Fout bij verwerking Lineas Non-Hermes: {e}")
     return pd.DataFrame()
 
 
@@ -871,8 +808,7 @@ with col_main:
           "RTB",
           "Nieuwe Wagons",
           "Burando",
-          "Lineas",
-          "Lineas RID",
+          "Lineas Non-Hermes",
           "Strabag (Excel)",
       ],
   )
@@ -890,7 +826,7 @@ with col_main:
   if keuze_bron in ["Strabag (Excel)", "Burando", "Nieuwe Wagons"]:
     file_type = ["xlsx", "xls"]
     bestands_label = "Excel"
-  elif keuze_bron == "Lineas RID":
+  elif keuze_bron == "Lineas Non-Hermes":
     file_type = ["csv", "xlsx", "xls"]
     bestands_label = "CSV / Excel"
   else:
@@ -929,10 +865,8 @@ if upped:
     df = burando_excel_naar_railcube(upped)
   elif keuze_bron == "Douglas Terminal":
     df = douglas_pdf_naar_railcube(upped, un_keuze)
-  elif keuze_bron == "Lineas":
-    df = lineas_pdf_naar_railcube(upped)
-  elif keuze_bron == "Lineas RID":
-    df = lineas_rid_naar_railcube(upped)
+  elif keuze_bron == "Lineas Non-Hermes":
+    df = lineas_non_hermes_naar_railcube(upped)
   elif keuze_bron == "Strabag (Excel)":
     df = strabag_excel_naar_railcube(upped)
 
