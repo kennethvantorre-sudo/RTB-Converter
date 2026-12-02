@@ -117,11 +117,11 @@ with st.sidebar:
   st.header("📌 Hoe werkt het?")
   st.write("1. **Kies** de juiste bron in het hoofdmenu.")
   st.write("2. **Upload** het gevraagde bestand.")
-  st.write("3. **Controleer** de tabel.")
+  st.write("3. **Controleer** (en bewerk evt.) de tabel.")
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v5.8 - UIC Luhn-validatie & Lineas Non-Hermes"
+      "Operationele Tool v5.9 - UIC Luhn-validatie & Lineas Non-Hermes"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
@@ -676,19 +676,24 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
       if not wagon_raw:
         continue
 
-      # Detecteer Excel wetenschappelijke notatie (bv. 3,58078E+11)
+      # Detecteer Excel wetenschappelijke notatie (bv. 3,58078E+11) en zet om naar 12 cijfers
       if "E+" in wagon_raw.upper():
-        waarschuwingen.append(
-            f"Rij {volgorde}: wagonnummer `{wagon_raw}` is door Excel afgekapt in wetenschappelijke notatie (laatste 6 cijfers zijn verloren gegaan bij opslaan als CSV)."
-        )
-        continue
-
-      wagon_clean = re.sub(r"\D", "", wagon_raw)
-      if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
-        waarschuwingen.append(
-            f"Rij {volgorde}: ongeldig 12-cijferig UIC-wagonnummer (`{wagon_raw}`)."
-        )
-        continue
+        try:
+          sci_val = int(round(float(wagon_raw.replace(",", "."))))
+          wagon_clean = str(sci_val).zfill(12)
+          waarschuwingen.append(
+              f"Rij {volgorde}: wagonnummer `{wagon_raw}` stond in Excel-notatie en is omgezet naar `{wagon_clean}`. Vul de laatste 6 cijfers indien nodig even aan in de tabel hieronder."
+          )
+        except ValueError:
+          continue
+      else:
+        wagon_clean = re.sub(r"\D", "", wagon_raw)
+        if len(wagon_clean) != 12:
+          continue
+        if not is_geldig_uic_nummer(wagon_clean):
+          waarschuwingen.append(
+              f"Rij {volgorde}: let op, wagonnummer `{wagon_clean}` heeft een afwijkend UIC-controlecijfer."
+          )
 
       # Kolom 7 (5b): UN Code (bv. 1202, 1863, 1005)
       un_raw = str(row[7]).strip() if len(row) > 7 and pd.notna(row[7]) else ""
@@ -783,9 +788,8 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
 
     if waarschuwingen:
       st.warning(
-          "⚠️ **Overgeslagen rijen door ongeldige wagonnummers:**\n\n"
+          "⚠️ **Aandachtspunt bij wagonnummers:**\n\n"
           + "\n".join(f"- {w}" for w in waarschuwingen)
-          + "\n\n*Tip: Vraag het onbewerkte CSV-bestand op (zonder opslaan via Excel-standaardopmaak) zodat alle 12 cijfers behouden blijven.*"
       )
 
     if not wagons:
@@ -896,12 +900,14 @@ if upped:
         f"✅ Succes! Er zijn **{len(df)} wagens** klaargezet voor import vanuit de"
         f" {keuze_bron} lijst."
     )
-    st.write("### 📊 Voorbeeld van de Export")
-    st.dataframe(df, use_container_width=True)
+    st.write("### 📊 Voorbeeld van de Export (Klik in een cel om te bewerken)")
+    df_export = st.data_editor(
+        df, use_container_width=True, num_rows="dynamic"
+    )
 
     output = BytesIO()
     with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
-      df.to_excel(writer, index=False, sheet_name="Wagonlijst")
+      df_export.to_excel(writer, index=False, sheet_name="Wagonlijst")
       workbook = writer.book
       worksheet = writer.sheets["Wagonlijst"]
       header_format = workbook.add_format({
@@ -912,7 +918,7 @@ if upped:
           "bg_color": "#D7E4BC",
           "border": 1,
       })
-      for col_num, value in enumerate(df.columns.values):
+      for col_num, value in enumerate(df_export.columns.values):
         worksheet.write(0, col_num, value, header_format)
         worksheet.set_column(col_num, col_num, 20)
 
