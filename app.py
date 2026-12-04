@@ -121,11 +121,10 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v6.6 - 1-blad RTB Import (DFDS Normale/Omgekeerde"
-      " Afhaling)"
+      "Operationele Tool v6.7 - RailCube Import & DFDS Intermodal Containers"
   )
 
-# --- DE HERMES HEADERS (Centraal voor alle motoren) ---
+# --- DE HERMES HEADERS (Centraal voor alle reguliere motoren) ---
 headers = [
     "Type\nType\nType",
     "Volgorde van de wagens\nOrdre de wagons\nWagons Order",
@@ -817,7 +816,7 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
     return pd.DataFrame()
 
 
-# --- MOTOR 7: DFDS (VOLVO) CONVERTER -> 1 TABBLAD RTB IMPORT + CONTAINERS KOLOM ---
+# --- MOTOR 7: DFDS (VOLVO) CONVERTER -> VOLLEDIGE RAILCUBE CONTAINER-IMPORT (87 RIJEN) ---
 def dfds_volvo_naar_railcube(uploaded_files, afhaling_keuze):
   try:
     if not uploaded_files:
@@ -853,116 +852,107 @@ def dfds_volvo_naar_railcube(uploaded_files, afhaling_keuze):
       else:
         other_dfs.append(df)
 
-    def extract_wagons_from_df(df_in):
+    def opschonen_container_df(df_in):
       if df_in.empty:
-        return []
+        return pd.DataFrame()
       wagon_col = next(
           (c for c in df_in.columns if "WAGON" in c.upper()), None
       )
       if not wagon_col:
-        return []
+        return pd.DataFrame()
 
-      df_clean = df_in.copy()
-      df_clean[wagon_col] = (
-          df_clean[wagon_col]
+      df_c = df_in.copy()
+      df_c[wagon_col] = (
+          df_c[wagon_col]
           .fillna("")
           .astype(str)
           .apply(lambda x: re.sub(r"\D", "", x.split(".")[0]))
       )
-      df_clean = df_clean[df_clean[wagon_col].str.len() == 12].copy()
+      df_c = df_c[df_c[wagon_col].str.len() == 12].copy()
 
-      if "Container Number" in df_clean.columns:
-        df_clean = df_clean.drop_duplicates(
+      if "Container Number" in df_c.columns:
+        df_c = df_c.drop_duplicates(
             subset=[wagon_col, "Container Number"]
         ).copy()
+      return df_c
 
-      num_cols = [
-          "Container Tare Weight",
-          "Trailer Tare Weight",
-          "Swap Body Tare Weight",
-          "Net Weight",
-      ]
-
-      result = []
-      for w_nr, grp in df_clean.groupby(wagon_col, sort=False):
-        totaal_kg = sum(
-            pd.to_numeric(grp[wt_col], errors="coerce").fillna(0).sum()
-            for wt_col in num_cols
-            if wt_col in grp.columns
-        )
-        netto_op_wagon_ton = round(totaal_kg / 1000.0, 3)
-
-        cont_lijst = []
-        if "Container Number" in grp.columns:
-          cont_lijst = [
-              str(c).strip()
-              for c in grp["Container Number"].dropna()
-              if str(c).strip()
-          ]
-
-        un_nr = ""
-        if "UN code" in grp.columns:
-          un_vals = [
-              re.sub(r"\D", "", str(u).split(".")[0])
-              for u in grp["UN code"].dropna().unique()
-              if re.sub(r"\D", "", str(u).split(".")[0])
-          ]
-          if un_vals:
-            un_nr = un_vals[0]
-
-        result.append({
-            "Type": "Sgns",
-            "Kenteken": w_nr,
-            "Netto": netto_op_wagon_ton,
-            "Assen": 4,
-            "UN": un_nr,
-            "AantalCont": len(cont_lijst),
-            "Containers": ", ".join(cont_lijst),
-        })
-      return result
-
-    df_vs = (
-        pd.concat(vs_dfs, ignore_index=True).drop_duplicates()
-        if vs_dfs
-        else pd.DataFrame()
+    df_vs = opschonen_container_df(
+        pd.concat(vs_dfs, ignore_index=True) if vs_dfs else pd.DataFrame()
     )
-    df_vv = (
-        pd.concat(vv_dfs, ignore_index=True).drop_duplicates()
-        if vv_dfs
-        else pd.DataFrame()
+    df_vv = opschonen_container_df(
+        pd.concat(vv_dfs, ignore_index=True) if vv_dfs else pd.DataFrame()
     )
-    df_other = (
-        pd.concat(other_dfs, ignore_index=True).drop_duplicates()
-        if other_dfs
-        else pd.DataFrame()
+    df_other = opschonen_container_df(
+        pd.concat(other_dfs, ignore_index=True) if other_dfs else pd.DataFrame()
     )
 
-    vs_wagons = extract_wagons_from_df(df_vs)
-    vv_wagons = extract_wagons_from_df(df_vv)
-    other_wagons = extract_wagons_from_df(df_other)
+    # Spoor 1 = VS (A1..D1) + eerste 11 VV-wagens (E1..O1)
+    # Spoor 2 = overige VV-wagens (A2..O2)
+    if not df_vs.empty or not df_vv.empty:
+      vv_wagons_ordered = (
+          list(dict.fromkeys(df_vv["Wagon Number"].tolist()))
+          if not df_vv.empty
+          else []
+      )
+      spoor1_vv_set = set(vv_wagons_ordered[:11])
+      spoor2_vv_set = set(vv_wagons_ordered[11:])
 
-    # Op DFDS Mercatordok staan VS (A1..D1) + eerste 11 VV-wagens (E1..O1) op Spoor 1,
-    # en vanaf de 12e VV-wagon (A2..O2) op Spoor 2.
-    if vs_wagons or vv_wagons:
-      spoor_1 = vs_wagons + vv_wagons[:11]
-      spoor_2 = vv_wagons[11:]
+      df_vv_spoor1 = (
+          df_vv[df_vv["Wagon Number"].isin(spoor1_vv_set)]
+          if not df_vv.empty
+          else pd.DataFrame()
+      )
+      df_vv_spoor2 = (
+          df_vv[df_vv["Wagon Number"].isin(spoor2_vv_set)]
+          if not df_vv.empty
+          else pd.DataFrame()
+      )
+
+      df_spoor1 = pd.concat([df_vs, df_vv_spoor1], ignore_index=True)
+      df_spoor2 = df_vv_spoor2.copy()
     else:
-      spoor_1 = other_wagons[:15]
-      spoor_2 = other_wagons[15:]
+      other_wagons_ordered = (
+          list(dict.fromkeys(df_other["Wagon Number"].tolist()))
+          if not df_other.empty
+          else []
+      )
+      spoor1_set = set(other_wagons_ordered[:15])
+      spoor2_set = set(other_wagons_ordered[15:])
+      df_spoor1 = (
+          df_other[df_other["Wagon Number"].isin(spoor1_set)]
+          if not df_other.empty
+          else pd.DataFrame()
+      )
+      df_spoor2 = (
+          df_other[df_other["Wagon Number"].isin(spoor2_set)]
+          if not df_other.empty
+          else pd.DataFrame()
+      )
 
     if "Omgekeerde Afhaling" in afhaling_keuze:
-      wagons = spoor_2 + spoor_1
+      df_combined = pd.concat([df_spoor2, df_spoor1], ignore_index=True)
     else:
-      wagons = spoor_1 + spoor_2
+      df_combined = pd.concat([df_spoor1, df_spoor2], ignore_index=True)
 
-    if not wagons:
+    if df_combined.empty:
       return pd.DataFrame(), 0, heeft_pdf, 0, 0
 
-    ongeldige_uic = [
-        w["Kenteken"]
-        for w in wagons
-        if not is_geldig_uic_nummer(w["Kenteken"])
+    num_cols = [
+        "Container Tare Weight",
+        "Trailer Tare Weight",
+        "Swap Body Tare Weight",
+        "Net Weight",
     ]
+    for col in num_cols:
+      if col in df_combined.columns:
+        df_combined[col] = pd.to_numeric(df_combined[col], errors="coerce")
+
+    for col in df_combined.columns:
+      if col not in num_cols:
+        df_combined[col] = df_combined[col].fillna("")
+
+    unieke_wagons = list(dict.fromkeys(df_combined["Wagon Number"].tolist()))
+    ongeldige_uic = [w for w in unieke_wagons if not is_geldig_uic_nummer(w)]
     if ongeldige_uic:
       st.warning(
           "⚠️ **Let op UIC-controlecijfer:** Volgende wagonnummers hebben een"
@@ -970,24 +960,16 @@ def dfds_volvo_naar_railcube(uploaded_files, afhaling_keuze):
           + ", ".join(ongeldige_uic)
       )
 
-    totaal_containers = sum(w["AantalCont"] for w in wagons)
+    n_spoor1 = df_spoor1["Wagon Number"].nunique() if not df_spoor1.empty else 0
+    n_spoor2 = df_spoor2["Wagon Number"].nunique() if not df_spoor2.empty else 0
 
-    rows = []
-    for idx, w in enumerate(wagons, start=1):
-      rows.append({
-          headers[0]: w["Type"],
-          headers[1]: idx,
-          headers[3]: w["Kenteken"],
-          headers[4]: w["Netto"],
-          headers[8]: w["Assen"],
-          headers[19]: w["UN"],
-          "Containers": w["Containers"],
-      })
-
-    df_wagons_rc = pd.DataFrame(
-        rows, columns=headers + ["Containers"]
-    ).fillna("")
-    return df_wagons_rc, totaal_containers, heeft_pdf, len(spoor_1), len(spoor_2)
+    return (
+        df_combined.reset_index(drop=True),
+        len(unieke_wagons),
+        heeft_pdf,
+        n_spoor1,
+        n_spoor2,
+    )
   except Exception as e:
     st.error(f"Fout bij verwerking DFDS (Volvo): {e}")
     return pd.DataFrame(), 0, False, 0, 0
@@ -1080,7 +1062,7 @@ st.markdown("---")
 # 🎨 5. VERWERKING & DOWNLOAD
 if heeft_upload:
   df = pd.DataFrame()
-  aantal_containers = 0
+  aantal_dfds_wagens = 0
   pdf_meegeleverd = False
   n_spoor1 = 0
   n_spoor2 = 0
@@ -1098,7 +1080,7 @@ if heeft_upload:
   elif keuze_bron == "Strabag (Excel)":
     df = strabag_excel_naar_railcube(upped)
   elif keuze_bron == "DFDS (Volvo)":
-    df, aantal_containers, pdf_meegeleverd, n_spoor1, n_spoor2 = (
+    df, aantal_dfds_wagens, pdf_meegeleverd, n_spoor1, n_spoor2 = (
         dfds_volvo_naar_railcube(upped_dfds_files, dfds_afhaling)
     )
 
@@ -1106,9 +1088,16 @@ if heeft_upload:
     if keuze_bron == "DFDS (Volvo)":
       pdf_tag = " + PDF gecontroleerd" if pdf_meegeleverd else ""
       st.success(
-          f"✅ Succes! **{len(df)} wagens** (Spoor 1: {n_spoor1} | Spoor 2:"
-          f" {n_spoor2}) met **{aantal_containers} containers**{pdf_tag}"
-          " klaargezet in één RTB Import-lijst."
+          f"✅ Succes! **{aantal_dfds_wagens} wagens** (Spoor 1: {n_spoor1} |"
+          f" Spoor 2: {n_spoor2}) met **{len(df)} containers**{pdf_tag}"
+          " klaargezet voor RailCube Container-import."
+      )
+      st.info(
+          "💡 **Tip bij importeren in RailCube:** Kies in het venster *Import"
+          " Wagon List* rechtsboven bij **Format** het **Container /"
+          " Intermodal** formaat (in plaats van *RTB Import*) en laat *Use"
+          " static product type* **uitgevinkt**, zodat zowel alle 29 wagens als"
+          " alle 87 containernummers direct ingelezen worden."
       )
     else:
       st.success(
@@ -1135,14 +1124,27 @@ if heeft_upload:
           "border": 1,
       })
       text_format = workbook.add_format({"num_format": "@"})
-      for col_num, value in enumerate(df_export.columns.values):
-        worksheet.write(0, col_num, value, header_format)
-        if col_num == 3:
-          worksheet.set_column(col_num, col_num, 22, text_format)
-        elif str(value) == "Containers":
-          worksheet.set_column(col_num, col_num, 42, text_format)
-        else:
-          worksheet.set_column(col_num, col_num, 20)
+
+      if keuze_bron == "DFDS (Volvo)":
+        num_cols_dfds = {
+            "Container Tare Weight",
+            "Trailer Tare Weight",
+            "Swap Body Tare Weight",
+            "Net Weight",
+        }
+        for col_num, col_name in enumerate(df_export.columns.values):
+          worksheet.write(0, col_num, col_name, header_format)
+          if col_name not in num_cols_dfds:
+            worksheet.set_column(col_num, col_num, 22, text_format)
+          else:
+            worksheet.set_column(col_num, col_num, 22)
+      else:
+        for col_num, value in enumerate(df_export.columns.values):
+          worksheet.write(0, col_num, value, header_format)
+          if col_num == 3:
+            worksheet.set_column(col_num, col_num, 22, text_format)
+          else:
+            worksheet.set_column(col_num, col_num, 20)
 
     col_btn1, col_btn2, col_btn3 = st.columns([1, 2, 1])
     with col_btn2:
