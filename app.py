@@ -121,7 +121,8 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v5.9 - UIC Luhn-validatie & Lineas Non-Hermes"
+      "Operationele Tool v6.0 - UIC Luhn-validatie, Lineas Non-Hermes & DFDS"
+      " Volvo"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle motoren) ---
@@ -818,6 +819,139 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
     return pd.DataFrame()
 
 
+# --- MOTOR 7: DFDS (VOLVO) CONVERTER (VV + VS EXCELS -> WAGONLIJST + CONTAINERS) ---
+def dfds_volvo_naar_railcube(vv_file, vs_file, volgorde_keuze):
+  try:
+    dfs_to_merge = []
+
+    def lees_dfds_excel(f_obj):
+      f_obj.seek(0)
+      xl = pd.ExcelFile(f_obj, engine="openpyxl")
+      df = xl.parse(sheet_name=xl.sheet_names[0], dtype=str)
+      df.columns = [str(c).strip() for c in df.columns]
+      return df
+
+    df_vs = lees_dfds_excel(vs_file) if vs_file else pd.DataFrame()
+    df_vv = lees_dfds_excel(vv_file) if vv_file else pd.DataFrame()
+
+    if "VS eerst" in volgorde_keuze:
+      if not df_vs.empty:
+        dfs_to_merge.append(df_vs)
+      if not df_vv.empty:
+        dfs_to_merge.append(df_vv)
+    else:
+      if not df_vv.empty:
+        dfs_to_merge.append(df_vv)
+      if not df_vs.empty:
+        dfs_to_merge.append(df_vs)
+
+    if not dfs_to_merge:
+      return pd.DataFrame(), pd.DataFrame()
+
+    df_containers = pd.concat(dfs_to_merge, ignore_index=True)
+
+    # Opschonen van wagonnummers in het gecombineerde containerbestand
+    wagon_col = next(
+        (c for c in df_containers.columns if "WAGON" in c.upper()), None
+    )
+    if not wagon_col:
+      st.error("❌ Kon de kolom 'Wagon Number' niet vinden in de DFDS Excel.")
+      return pd.DataFrame(), pd.DataFrame()
+
+    df_containers[wagon_col] = (
+        df_containers[wagon_col]
+        .fillna("")
+        .astype(str)
+        .apply(lambda x: re.sub(r"\D", "", x.split(".")[0]))
+    )
+    df_containers = df_containers[
+        df_containers[wagon_col].str.len() == 12
+    ].copy()
+
+    if df_containers.empty:
+      return pd.DataFrame(), pd.DataFrame()
+
+    # Zet numerieke kolommen in het containerbestand terug naar getallen voor RailCube
+    for num_col in [
+        "Container Tare Weight",
+        "Trailer Tare Weight",
+        "Swap Body Tare Weight",
+        "Net Weight",
+    ]:
+      if num_col in df_containers.columns:
+        df_containers[num_col] = pd.to_numeric(
+            df_containers[num_col], errors="coerce"
+        )
+
+    wagons = []
+    ongeldige_uic = []
+    volgorde = 1
+
+    for w_nr, grp in df_containers.groupby(wagon_col, sort=False):
+      if not is_geldig_uic_nummer(w_nr):
+        ongeldige_uic.append(w_nr)
+
+      cont_tare_kg = (
+          pd.to_numeric(grp["Container Tare Weight"], errors="coerce")
+          .fillna(0)
+          .sum()
+          if "Container Tare Weight" in grp.columns
+          else 0.0
+      )
+      net_load_kg = (
+          pd.to_numeric(grp["Net Weight"], errors="coerce").fillna(0).sum()
+          if "Net Weight" in grp.columns
+          else 0.0
+      )
+
+      # Totale lading op de draagwagen = containertarra + eventueel nettogewicht van de lading (in ton)
+      netto_op_wagon_ton = round((cont_tare_kg + net_load_kg) / 1000.0, 3)
+
+      un_nr = ""
+      if "UN code" in grp.columns:
+        un_vals = [
+            re.sub(r"\D", "", str(u).split(".")[0])
+            for u in grp["UN code"].dropna().unique()
+            if re.sub(r"\D", "", str(u).split(".")[0])
+        ]
+        if un_vals:
+          un_nr = un_vals[0]
+
+      wagons.append({
+          "Type": "Sgns",
+          "Volgorde": volgorde,
+          "Kenteken": w_nr,
+          "Netto": netto_op_wagon_ton,
+          "Assen": 4,
+          "UN": un_nr,
+      })
+      volgorde += 1
+
+    if ongeldige_uic:
+      st.warning(
+          "⚠️ **Let op UIC-controlecijfer:** Volgende wagonnummers hebben een"
+          " afwijkend controlecijfer: "
+          + ", ".join(ongeldige_uic)
+      )
+
+    rows = []
+    for w in wagons:
+      rows.append({
+          headers[0]: w["Type"],
+          headers[1]: w["Volgorde"],
+          headers[3]: w["Kenteken"],
+          headers[4]: w["Netto"],
+          headers[8]: w["Assen"],
+          headers[19]: w["UN"],
+      })
+
+    df_wagons_rc = pd.DataFrame(rows, columns=headers).fillna("")
+    return df_wagons_rc, df_containers.fillna("")
+  except Exception as e:
+    st.error(f"Fout bij verwerking DFDS (Volvo): {e}")
+    return pd.DataFrame(), pd.DataFrame()
+
+
 # 🎨 3. HOOFDSCHERM INRICHTING
 col_spacer1, col_main, col_spacer2 = st.columns([1, 2, 1])
 
@@ -835,10 +969,17 @@ with col_main:
           "Burando",
           "Lineas Non-Hermes",
           "Strabag (Excel)",
+          "DFDS (Volvo)",
       ],
   )
 
   un_keuze = ""
+  dfds_volgorde = "VS eerst, daarna VV (zoals op de laadlijst)"
+  upped = None
+  upped_vv = None
+  upped_vs = None
+  upped_dfds_pdf = None
+
   if keuze_bron == "Douglas Terminal":
     st.write("### 🏷️ Stap 1b: Kies het UN-nummer")
     gekozen_optie = st.radio(
@@ -848,23 +989,49 @@ with col_main:
     )
     un_keuze = gekozen_optie.split(" ")[1]
 
-  if keuze_bron in ["Strabag (Excel)", "Burando", "Nieuwe Wagons"]:
-    file_type = ["xlsx", "xls"]
-    bestands_label = "Excel"
-  elif keuze_bron == "Lineas Non-Hermes":
-    file_type = ["csv", "xlsx", "xls"]
-    bestands_label = "CSV / Excel"
+  if keuze_bron == "DFDS (Volvo)":
+    st.write("### 🚂 Stap 1b: Kies de treinvolgorde")
+    dfds_volgorde = st.radio(
+        "Hoe staan de wagens in de trein gekoppeld?",
+        [
+            "VS eerst, daarna VV (zoals op de laadlijst)",
+            "VV eerst, daarna VS",
+        ],
+        horizontal=True,
+    )
+    st.write("### 📂 Stap 2: Upload de DFDS Excels (VV & VS)")
+    col_u1, col_u2 = st.columns(2)
+    with col_u1:
+      upped_vv = st.file_uploader(
+          "1. Upload VV Excel (bv. VV VOL.xlsx)", type=["xlsx", "xls"]
+      )
+    with col_u2:
+      upped_vs = st.file_uploader(
+          "2. Upload VS Excel (bv. VS VOL.xlsx)", type=["xlsx", "xls"]
+      )
+    upped_dfds_pdf = st.file_uploader(
+        "3. Optioneel: Handgeschreven DFDS PDF-scan (ter archivering/referentie)",
+        type=["pdf"],
+    )
   else:
-    file_type = ["pdf"]
-    bestands_label = "PDF"
+    if keuze_bron in ["Strabag (Excel)", "Burando", "Nieuwe Wagons"]:
+      file_type = ["xlsx", "xls"]
+      bestands_label = "Excel"
+    elif keuze_bron == "Lineas Non-Hermes":
+      file_type = ["csv", "xlsx", "xls"]
+      bestands_label = "CSV / Excel"
+    else:
+      file_type = ["pdf"]
+      bestands_label = "PDF"
 
-  label_text = f"Sleep de {keuze_bron} {bestands_label} in dit vak"
+    label_text = f"Sleep de {keuze_bron} {bestands_label} in dit vak"
 
-  st.write(f"### 📂 Stap 2: Upload de {keuze_bron} {bestands_label}")
-  upped = st.file_uploader(label_text, type=file_type)
+    st.write(f"### 📂 Stap 2: Upload de {keuze_bron} {bestands_label}")
+    upped = st.file_uploader(label_text, type=file_type)
 
 # 🎨 4. SFEERBEELD
-if not upped:
+heeft_upload = bool(upped or upped_vv or upped_vs)
+if not heeft_upload:
   st.markdown("---")
   col_img_links, col_img_midden, col_img_rechts = st.columns([2, 3, 2])
   with col_img_midden:
@@ -880,8 +1047,10 @@ if not upped:
 st.markdown("---")
 
 # 🎨 5. VERWERKING & DOWNLOAD
-if upped:
+if heeft_upload:
   df = pd.DataFrame()
+  df_containers_export = pd.DataFrame()
+
   if keuze_bron == "RTB":
     df = rtb_pdf_naar_railcube(upped)
   elif keuze_bron == "Nieuwe Wagons":
@@ -894,13 +1063,22 @@ if upped:
     df = lineas_non_hermes_naar_railcube(upped)
   elif keuze_bron == "Strabag (Excel)":
     df = strabag_excel_naar_railcube(upped)
+  elif keuze_bron == "DFDS (Volvo)":
+    df, df_containers_export = dfds_volvo_naar_railcube(
+        upped_vv, upped_vs, dfds_volgorde
+    )
 
   if not df.empty:
-    st.success(
-        f"✅ Succes! Er zijn **{len(df)} wagens** klaargezet voor import vanuit de"
-        f" {keuze_bron} lijst."
+    extra_info = (
+        f" en **{len(df_containers_export)} containers**"
+        if not df_containers_export.empty
+        else ""
     )
-    st.write("### 📊 Voorbeeld van de Export (Klik in een cel om te bewerken)")
+    st.success(
+        f"✅ Succes! Er zijn **{len(df)} wagens**{extra_info} klaargezet voor"
+        f" import vanuit de {keuze_bron} lijst."
+    )
+    st.write("### 📊 Voorbeeld van de Wagonlijst (Klik in een cel om te bewerken)")
     df_export = st.data_editor(
         df, use_container_width=True, num_rows="dynamic"
     )
@@ -922,17 +1100,47 @@ if upped:
         worksheet.write(0, col_num, value, header_format)
         worksheet.set_column(col_num, col_num, 20)
 
-    col_btn1, col_btn2, col_btn3 = st.columns([1, 2, 1])
-    with col_btn2:
-      st.write("### 💾 Stap 3: Download")
-      bestandsnaam = f"{keuze_bron.replace(' ', '_').replace('(', '').replace(')', '')}_RailCube_Import.xlsx"
+    if not df_containers_export.empty:
+      with st.expander(
+          f"📦 Bekijk samengevoegde Containerlijst ({len(df_containers_export)} containers)"
+      ):
+        st.dataframe(df_containers_export, use_container_width=True)
 
-      st.download_button(
-          label="📥 Download Excel voor RailCube",
-          data=output.getvalue(),
-          file_name=bestandsnaam,
-          use_container_width=True,
-      )
+      output_cont = BytesIO()
+      with pd.ExcelWriter(output_cont, engine="xlsxwriter") as writer_c:
+        df_containers_export.to_excel(
+            writer_c, index=False, sheet_name="Containers"
+        )
+
+      col_btn1, col_btn2 = st.columns(2)
+      with col_btn1:
+        st.write("### 💾 Stap 3a: Wagonlijst")
+        st.download_button(
+            label="📥 Download Wagonlijst voor RailCube",
+            data=output.getvalue(),
+            file_name="DFDS_Volvo_RailCube_Import.xlsx",
+            use_container_width=True,
+        )
+      with col_btn2:
+        st.write("### 📦 Stap 3b: Containers (Intermodal)")
+        st.download_button(
+            label="📥 Download Containers voor RailCube",
+            data=output_cont.getvalue(),
+            file_name="DFDS_Volvo_Containers_Import.xlsx",
+            use_container_width=True,
+        )
+    else:
+      col_btn1, col_btn2, col_btn3 = st.columns([1, 2, 1])
+      with col_btn2:
+        st.write("### 💾 Stap 3: Download")
+        bestandsnaam = f"{keuze_bron.replace(' ', '_').replace('(', '').replace(')', '')}_RailCube_Import.xlsx"
+
+        st.download_button(
+            label="📥 Download Excel voor RailCube",
+            data=output.getvalue(),
+            file_name=bestandsnaam,
+            use_container_width=True,
+        )
   else:
     st.error(
         f"❌ Geen geldige wagengegevens gevonden. Controleer of je een geldig ingevuld **{keuze_bron}** bestand hebt geüpload."
