@@ -121,7 +121,7 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v6.0 - UIC Luhn-validatie, Lineas Non-Hermes & DFDS"
+      "Operationele Tool v6.1 - UIC Luhn-validatie, Lineas Non-Hermes & DFDS"
       " Volvo"
   )
 
@@ -677,7 +677,6 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
       if not wagon_raw:
         continue
 
-      # Detecteer Excel wetenschappelijke notatie (bv. 3,58078E+11) en zet om naar 12 cijfers
       if "E+" in wagon_raw.upper():
         try:
           sci_val = int(round(float(wagon_raw.replace(",", "."))))
@@ -696,7 +695,7 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
               f"Rij {volgorde}: let op, wagonnummer `{wagon_clean}` heeft een afwijkend UIC-controlecijfer."
           )
 
-      # Kolom 7 (5b): UN Code (bv. 1202, 1863, 1005)
+      # Kolom 7 (5b): UN Code
       un_raw = str(row[7]).strip() if len(row) > 7 and pd.notna(row[7]) else ""
       un_match = re.search(r"(\d{4})", un_raw)
       un_nr = un_match.group(1) if un_match else ""
@@ -819,21 +818,50 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
     return pd.DataFrame()
 
 
-# --- MOTOR 7: DFDS (VOLVO) CONVERTER (VV + VS EXCELS -> WAGONLIJST + CONTAINERS) ---
-def dfds_volvo_naar_railcube(vv_file, vs_file, volgorde_keuze):
+# --- MOTOR 7: DFDS (VOLVO) CONVERTER (MULTI-FILE UPLOAD: VS + VV EXCELS + PDF) ---
+def dfds_volvo_naar_railcube(uploaded_files, volgorde_keuze):
   try:
-    dfs_to_merge = []
+    if not uploaded_files:
+      return pd.DataFrame(), pd.DataFrame()
 
-    def lees_dfds_excel(f_obj):
+    vs_dfs = []
+    vv_dfs = []
+    other_dfs = []
+    gezien_bestanden = set()
+
+    for f_obj in uploaded_files:
+      fname = f_obj.name
+      fname_up = fname.upper()
+
+      # Sla optionele PDF over bij Excel-verwerking en voorkom dubbele bestanden
+      if fname_up.endswith(".PDF") or fname in gezien_bestanden:
+        continue
+      gezien_bestanden.add(fname)
+
       f_obj.seek(0)
       xl = pd.ExcelFile(f_obj, engine="openpyxl")
       df = xl.parse(sheet_name=xl.sheet_names[0], dtype=str)
       df.columns = [str(c).strip() for c in df.columns]
-      return df
 
-    df_vs = lees_dfds_excel(vs_file) if vs_file else pd.DataFrame()
-    df_vv = lees_dfds_excel(vv_file) if vv_file else pd.DataFrame()
+      if re.search(r"\bVS\b", fname_up):
+        vs_dfs.append(df)
+      elif re.search(r"\bVV\b", fname_up):
+        vv_dfs.append(df)
+      else:
+        other_dfs.append(df)
 
+    df_vs = (
+        pd.concat(vs_dfs, ignore_index=True).drop_duplicates()
+        if vs_dfs
+        else pd.DataFrame()
+    )
+    df_vv = (
+        pd.concat(vv_dfs, ignore_index=True).drop_duplicates()
+        if vv_dfs
+        else pd.DataFrame()
+    )
+
+    dfs_to_merge = []
     if "VS eerst" in volgorde_keuze:
       if not df_vs.empty:
         dfs_to_merge.append(df_vs)
@@ -845,12 +873,13 @@ def dfds_volvo_naar_railcube(vv_file, vs_file, volgorde_keuze):
       if not df_vs.empty:
         dfs_to_merge.append(df_vs)
 
+    dfs_to_merge.extend(other_dfs)
+
     if not dfs_to_merge:
       return pd.DataFrame(), pd.DataFrame()
 
     df_containers = pd.concat(dfs_to_merge, ignore_index=True)
 
-    # Opschonen van wagonnummers in het gecombineerde containerbestand
     wagon_col = next(
         (c for c in df_containers.columns if "WAGON" in c.upper()), None
     )
@@ -868,10 +897,15 @@ def dfds_volvo_naar_railcube(vv_file, vs_file, volgorde_keuze):
         df_containers[wagon_col].str.len() == 12
     ].copy()
 
+    # Ontdubbel eventuele dubbele containerregels (indien hetzelfde bestand 2x werd geselecteerd)
+    if "Container Number" in df_containers.columns:
+      df_containers = df_containers.drop_duplicates(
+          subset=[wagon_col, "Container Number"]
+      ).copy()
+
     if df_containers.empty:
       return pd.DataFrame(), pd.DataFrame()
 
-    # Zet numerieke kolommen in het containerbestand terug naar getallen voor RailCube
     for num_col in [
         "Container Tare Weight",
         "Trailer Tare Weight",
@@ -904,7 +938,6 @@ def dfds_volvo_naar_railcube(vv_file, vs_file, volgorde_keuze):
           else 0.0
       )
 
-      # Totale lading op de draagwagen = containertarra + eventueel nettogewicht van de lading (in ton)
       netto_op_wagon_ton = round((cont_tare_kg + net_load_kg) / 1000.0, 3)
 
       un_nr = ""
@@ -976,9 +1009,7 @@ with col_main:
   un_keuze = ""
   dfds_volgorde = "VS eerst, daarna VV (zoals op de laadlijst)"
   upped = None
-  upped_vv = None
-  upped_vs = None
-  upped_dfds_pdf = None
+  upped_dfds_files = []
 
   if keuze_bron == "Douglas Terminal":
     st.write("### 🏷️ Stap 1b: Kies het UN-nummer")
@@ -999,19 +1030,11 @@ with col_main:
         ],
         horizontal=True,
     )
-    st.write("### 📂 Stap 2: Upload de DFDS Excels (VV & VS)")
-    col_u1, col_u2 = st.columns(2)
-    with col_u1:
-      upped_vv = st.file_uploader(
-          "1. Upload VV Excel (bv. VV VOL.xlsx)", type=["xlsx", "xls"]
-      )
-    with col_u2:
-      upped_vs = st.file_uploader(
-          "2. Upload VS Excel (bv. VS VOL.xlsx)", type=["xlsx", "xls"]
-      )
-    upped_dfds_pdf = st.file_uploader(
-        "3. Optioneel: Handgeschreven DFDS PDF-scan (ter archivering/referentie)",
-        type=["pdf"],
+    st.write("### 📂 Stap 2: Upload alle DFDS bestanden in één keer")
+    upped_dfds_files = st.file_uploader(
+        "Sleep de VS Excel, VV Excel (en optioneel de PDF-scan) tegelijk in dit vak",
+        type=["xlsx", "xls", "pdf"],
+        accept_multiple_files=True,
     )
   else:
     if keuze_bron in ["Strabag (Excel)", "Burando", "Nieuwe Wagons"]:
@@ -1030,7 +1053,7 @@ with col_main:
     upped = st.file_uploader(label_text, type=file_type)
 
 # 🎨 4. SFEERBEELD
-heeft_upload = bool(upped or upped_vv or upped_vs)
+heeft_upload = bool(upped or upped_dfds_files)
 if not heeft_upload:
   st.markdown("---")
   col_img_links, col_img_midden, col_img_rechts = st.columns([2, 3, 2])
@@ -1065,7 +1088,7 @@ if heeft_upload:
     df = strabag_excel_naar_railcube(upped)
   elif keuze_bron == "DFDS (Volvo)":
     df, df_containers_export = dfds_volvo_naar_railcube(
-        upped_vv, upped_vs, dfds_volgorde
+        upped_dfds_files, dfds_volgorde
     )
 
   if not df.empty:
