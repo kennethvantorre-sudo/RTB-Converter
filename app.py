@@ -1,10 +1,11 @@
 import base64
-from datetime import datetime
 from io import BytesIO
 import re
 import openpyxl
+from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
+from PIL import Image as PILImage
 import PyPDF2
 import streamlit as st
 
@@ -32,7 +33,7 @@ def is_geldig_uic_nummer(wagon_12cijfers: str) -> bool:
   return berekend_controlecijfer == digits[11]
 
 
-# --- 🔢 HULPFUNCTIE EUROPESE GETALLEN ---
+# --- 🔢 HULPFUNCTIES GETALLEN, CONTAINERTYPES & LOGO ---
 def parse_eu_getal(val, is_duizendtal_punt: bool = False) -> float:
   """Zet Europese getalnotaties (komma's, duizendtalpunten) veilig om naar float."""
   if pd.isna(val):
@@ -76,6 +77,55 @@ def map_container_iso_type(cont_type_raw: str, cont_code_raw: str) -> str:
   if "20" in t_up:
     return "25G1" if ("HIGH" in t_up or "HC" in t_up) else "22G1"
   return c_up if c_up else "25G1"
+
+
+def extraheer_dfds_logo_uit_pdf(pdf_file):
+  """Extraheert het DFDS-logo bovenaan pagina 1 uit de ingescande DFDS PDF."""
+  if not pdf_file:
+    return None
+  try:
+    pdf_file.seek(0)
+    reader = PyPDF2.PdfReader(pdf_file)
+    if not reader.pages:
+      return None
+    page = reader.pages[0]
+
+    jpg_bytes = None
+    # Methode 1: via page.images (PyPDF2 >= 3.0)
+    if hasattr(page, "images"):
+      best_size = 0
+      for img in page.images:
+        if img.name.lower().endswith((".jpg", ".jpeg")) and len(img.data) > best_size:
+          jpg_bytes = img.data
+          best_size = len(img.data)
+
+    # Methode 2: fallback via /Resources /XObject (werkt in alle PyPDF2 versies)
+    if not jpg_bytes and "/Resources" in page and "/XObject" in page["/Resources"]:
+      xobj = page["/Resources"]["/XObject"].get_object()
+      best_size = 0
+      for obj_name in xobj:
+        obj = xobj[obj_name].get_object()
+        if obj.get("/Subtype") == "/Image" and "DCTDecode" in str(obj.get("/Filter", "")):
+          raw_data = obj.get_data()
+          if len(raw_data) > best_size:
+            jpg_bytes = raw_data
+            best_size = len(raw_data)
+
+    if not jpg_bytes:
+      return None
+
+    im = PILImage.open(BytesIO(jpg_bytes))
+    w, h = im.size
+    # DFDS-logo staat bovenaan in het midden van het laadformulier
+    crop_box = (int(w * 0.38), int(h * 0.03), int(w * 0.63), int(h * 0.082))
+    logo_crop = im.crop(crop_box)
+
+    out_buf = BytesIO()
+    logo_crop.save(out_buf, format="PNG")
+    out_buf.seek(0)
+    return out_buf
+  except Exception:
+    return None
 
 
 # --- ✨ MAGISCHE START ANIMATIE ✨ ---
@@ -147,8 +197,7 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v6.8 - RTB Import & DFDS Volvo (HUPAC Manifest"
-      " Structuur)"
+      "Operationele Tool v7.0 - RTB Import & Gestijlde DFDS Volvo Manifest"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle reguliere motoren) ---
@@ -835,17 +884,17 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
     return pd.DataFrame()
 
 
-# --- MOTOR 7: DFDS (VOLVO) CONVERTER -> HUPAC / STUKWERKERS MANIFEST STRUCTUUR ---
-def dfds_volvo_naar_hupac_manifest(uploaded_files, afhaling_keuze):
+# --- MOTOR 7: EIGEN DFDS (VOLVO) EXPORTLIJST MET KLEUREN & LOGO ---
+def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
   try:
     if not uploaded_files:
-      return pd.DataFrame(), pd.DataFrame(), 0, False, 0, 0, ""
+      return pd.DataFrame(), 0, None, 0, 0, ""
 
     vs_dfs = []
     vv_dfs = []
     other_dfs = []
     gezien_bestanden = set()
-    heeft_pdf = False
+    dfds_logo_stream = None
     gevonden_datum = ""
 
     for f_obj in uploaded_files:
@@ -862,7 +911,7 @@ def dfds_volvo_naar_hupac_manifest(uploaded_files, afhaling_keuze):
           gevonden_datum = m_date.group(1)
 
       if fname_up.endswith(".PDF"):
-        heeft_pdf = True
+        dfds_logo_stream = extraheer_dfds_logo_uit_pdf(f_obj)
         continue
 
       f_obj.seek(0)
@@ -877,10 +926,7 @@ def dfds_volvo_naar_hupac_manifest(uploaded_files, afhaling_keuze):
       else:
         other_dfs.append(df)
 
-    if not gevonden_datum:
-      gevonden_datum = datetime.now().strftime("%d-%m-%Y")
-
-    def opschonen_container_df(df_in):
+    def opschonen_container_df(df_in, groep_label):
       if df_in.empty:
         return pd.DataFrame()
       wagon_col = next(
@@ -902,16 +948,20 @@ def dfds_volvo_naar_hupac_manifest(uploaded_files, afhaling_keuze):
         df_c = df_c.drop_duplicates(
             subset=[wagon_col, "Container Number"]
         ).copy()
+      df_c["Groep"] = groep_label
       return df_c
 
     df_vs = opschonen_container_df(
-        pd.concat(vs_dfs, ignore_index=True) if vs_dfs else pd.DataFrame()
+        pd.concat(vs_dfs, ignore_index=True) if vs_dfs else pd.DataFrame(),
+        "VS",
     )
     df_vv = opschonen_container_df(
-        pd.concat(vv_dfs, ignore_index=True) if vv_dfs else pd.DataFrame()
+        pd.concat(vv_dfs, ignore_index=True) if vv_dfs else pd.DataFrame(),
+        "VV",
     )
     df_other = opschonen_container_df(
-        pd.concat(other_dfs, ignore_index=True) if other_dfs else pd.DataFrame()
+        pd.concat(other_dfs, ignore_index=True) if other_dfs else pd.DataFrame(),
+        "VV",
     )
 
     # Spoor 1 = VS (A1..D1) + eerste 11 VV-wagens (E1..O1)
@@ -957,16 +1007,20 @@ def dfds_volvo_naar_hupac_manifest(uploaded_files, afhaling_keuze):
           else pd.DataFrame()
       )
 
+    if not df_spoor1.empty:
+      df_spoor1["Spoor"] = "Spoor 1"
+    if not df_spoor2.empty:
+      df_spoor2["Spoor"] = "Spoor 2"
+
     if "Omgekeerde Afhaling" in afhaling_keuze:
       df_combined = pd.concat([df_spoor2, df_spoor1], ignore_index=True)
     else:
       df_combined = pd.concat([df_spoor1, df_spoor2], ignore_index=True)
 
     if df_combined.empty:
-      return pd.DataFrame(), pd.DataFrame(), 0, heeft_pdf, 0, 0, gevonden_datum
+      return pd.DataFrame(), 0, dfds_logo_stream, 0, 0, gevonden_datum
 
-    manifest_rows = []
-    undg_rows = []
+    rows = []
     wagon_seq_map = {}
     pos_per_wagon = {}
     next_seq = 1
@@ -1009,83 +1063,38 @@ def dfds_volvo_naar_hupac_manifest(uploaded_files, afhaling_keuze):
       is_empty = ("EMPTY" in cont_type_raw.upper()) or (net_kg == 0)
       fe_status = "Empty" if is_empty else "Full"
 
-      un_raw = (
-          re.sub(r"\D", "", str(row.get("UN code", "")).split(".")[0])
-          if pd.notna(row.get("UN code"))
-          else ""
-      )
-      undg_flag = "Yes" if un_raw else "No"
-
       nhm_raw = (
           str(row.get("NHM Code", "")).split(".")[0].strip()
           if pd.notna(row.get("NHM Code"))
           else ""
       )
-      goods_desc = (
-          "EMPTY CONTAINERS" if is_empty else (nhm_raw if nhm_raw else "CARGO")
+      un_raw = (
+          re.sub(r"\D", "", str(row.get("UN code", "")).split(".")[0])
+          if pd.notna(row.get("UN code"))
+          else ""
       )
 
-      manifest_rows.append({
-          "Seq": seq,
-          "Wagonnummer": w_nr,
-          "Pos": pos,
-          "Container": cont_nr,
-          "Type": iso_type,
-          "F/E": fe_status,
-          "Gross Weight": gross_kg,
-          "Nett Weight": net_kg,
-          "Tare Weight": tare_kg,
-          "Seal": "",
+      rows.append({
+          "Wagon Order": seq,
+          "Wagon Number": w_nr,
+          "Wagon Type": "Sgns",
+          "Container Pos": pos,
+          "Container Number": cont_nr,
+          "Container Type": iso_type,
+          "Container Description": cont_type_raw,
+          "Status": fe_status,
+          "Container Tare (kg)": tare_kg,
+          "Net Weight (kg)": net_kg,
+          "Gross Weight (kg)": gross_kg,
+          "NHM Code": nhm_raw,
+          "UN Code": un_raw,
+          "Group": str(row.get("Groep", "")),
+          "Track": str(row.get("Spoor", "")),
           "Origin": "Mercatordok",
-          "Discharge": "VOLVO",
-          "Operator": "DFDS",
-          "Order ref": "",
-          "Pickup ref": "",
-          "Customer": "Volvo",
-          "Goods description": goods_desc,
-          "UNDG?": undg_flag,
+          "Destination": "VOLVO",
       })
 
-      if un_raw:
-        undg_rows.append({
-            "Seq": seq,
-            "Wagonnummer": w_nr,
-            "Pos": pos,
-            "Container": cont_nr,
-            "Type": iso_type,
-            "F/E": fe_status,
-            "Goods Weight": net_kg,
-            "Origin": "Mercatordok",
-            "Discharge": "VOLVO",
-            "Goods description": goods_desc,
-            "GEVI": "",
-            "UN": un_raw,
-            "PG": "",
-            "RID Class": "",
-            "L.Q.": "",
-            "M.P.": "",
-        })
-
-    df_manifest = pd.DataFrame(manifest_rows)
-    undg_cols = [
-        "Seq",
-        "Wagonnummer",
-        "Pos",
-        "Container",
-        "Type",
-        "F/E",
-        "Goods Weight",
-        "Origin",
-        "Discharge",
-        "Goods description",
-        "GEVI",
-        "UN",
-        "PG",
-        "RID Class",
-        "L.Q.",
-        "M.P.",
-    ]
-    df_undg = pd.DataFrame(undg_rows, columns=undg_cols)
+    df_dfds_out = pd.DataFrame(rows)
 
     unieke_wagons = list(wagon_seq_map.keys())
     ongeldige_uic = [w for w in unieke_wagons if not is_geldig_uic_nummer(w)]
@@ -1100,275 +1109,298 @@ def dfds_volvo_naar_hupac_manifest(uploaded_files, afhaling_keuze):
     n_spoor2 = df_spoor2["Wagon Number"].nunique() if not df_spoor2.empty else 0
 
     return (
-        df_manifest,
-        df_undg,
+        df_dfds_out,
         len(unieke_wagons),
-        heeft_pdf,
+        dfds_logo_stream,
         n_spoor1,
         n_spoor2,
         gevonden_datum,
     )
   except Exception as e:
     st.error(f"Fout bij verwerking DFDS (Volvo): {e}")
-    return pd.DataFrame(), pd.DataFrame(), 0, False, 0, 0, ""
+    return pd.DataFrame(), 0, None, 0, 0, ""
 
 
-def maak_hupac_stukwerkers_excel(
-    df_manifest: pd.DataFrame, df_undg: pd.DataFrame, datum_str: str
+def maak_eigen_dfds_excel(
+    df_dfds: pd.DataFrame,
+    logo_stream=None,
+    datum_str: str = "",
+    afhaling_keuze: str = "",
 ) -> BytesIO:
-  """Bouwt de exacte HUPAC / Stukwerkers manifest Excel met kopblok (rijen 1-8), headers op rij 9 en data vanaf rij 10."""
+  """Genereert de gestijlde DFDS Volvo Excel met kopblok, DFDS-logo en pastel oranje (VS) / pastel groen (VV) rijen."""
   wb = openpyxl.Workbook()
   ws = wb.active
-  ws.title = "Outgoing manifest"
+  ws.title = "DFDS_Volvo"
+  ws.views.sheetView[0].showGridLines = True
 
-  # Stijlen gelijk aan HUPAC Piadena voorbeeld
-  font_title = Font(name="Calibri", size=14, bold=True)
-  font_bold = Font(name="Calibri", size=11, bold=True)
-  font_reg = Font(name="Calibri", size=11, bold=False)
+  # Kleurenpalet & lettertypes (pastel voor optimale leesbaarheid)
+  navy_dfds = "003B5C"
+  pastel_oranje_vs = PatternFill(
+      start_color="FCE4D6", end_color="FCE4D6", fill_type="solid"
+  )
+  pastel_groen_vv = PatternFill(
+      start_color="E2EFDA", end_color="E2EFDA", fill_type="solid"
+  )
   fill_header = PatternFill(
-      start_color="FFF6BF36", end_color="FFF6BF36", fill_type="solid"
+      start_color=navy_dfds, end_color=navy_dfds, fill_type="solid"
   )
-  thin_side = Side(style="thin", color="FF000000")
-  border_cell = Border(
-      left=thin_side, right=thin_side, top=thin_side, bottom=thin_side
+  fill_meta_lbl = PatternFill(
+      start_color="F2F5F8", end_color="F2F5F8", fill_type="solid"
   )
 
-  # Samenvattingsberekeningen voor rijen 1-7
-  totaal_cont = len(df_manifest)
+  font_title = Font(name="Calibri", size=14, bold=True, color=navy_dfds)
+  font_bold = Font(name="Calibri", size=11, bold=True, color="1F2937")
+  font_reg = Font(name="Calibri", size=11, bold=False, color="111827")
+  font_header = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+
+  thin_grey = Side(style="thin", color="FFBFC7D1")
+  med_sep = Side(style="medium", color="FF7B8794")
+
+  border_grid = Border(
+      left=thin_grey, right=thin_grey, top=thin_grey, bottom=thin_grey
+  )
+  border_wagon_end = Border(
+      left=thin_grey, right=thin_grey, top=thin_grey, bottom=med_sep
+  )
+  border_box = Border(
+      left=thin_grey, right=thin_grey, top=thin_grey, bottom=thin_grey
+  )
+
+  # Totalen berekenen voor het kopblok
+  n_wagons = (
+      df_dfds["Wagon Number"].nunique()
+      if "Wagon Number" in df_dfds.columns
+      else 0
+  )
+  n_containers = len(df_dfds)
   totaal_bruto_kg = int(
-      pd.to_numeric(df_manifest["Gross Weight"], errors="coerce").fillna(0).sum()
+      pd.to_numeric(df_dfds.get("Gross Weight (kg)", 0), errors="coerce")
+      .fillna(0)
+      .sum()
+  )
+  n_vs_wagons = (
+      df_dfds[df_dfds["Group"] == "VS"]["Wagon Number"].nunique()
+      if "Group" in df_dfds.columns
+      else 0
+  )
+  n_vv_wagons = (
+      df_dfds[df_dfds["Group"] == "VV"]["Wagon Number"].nunique()
+      if "Group" in df_dfds.columns
+      else 0
   )
 
-  def tel_containers(lengte_prefix: str, fe_val: str) -> int:
-    mask_len = df_manifest["Type"].astype(str).str.startswith(lengte_prefix)
-    mask_fe = df_manifest["F/E"].astype(str) == fe_val
-    return int((mask_len & mask_fe).sum())
+  # --- KOPBLOK (Rijen 1 t/m 4) ---
+  for r_idx in range(1, 5):
+    ws.row_dimensions[r_idx].height = 21
+  ws.row_dimensions[5].height = 10
 
-  vol_20 = tel_containers("2", "Full")
-  vol_30 = tel_containers("3", "Full")
-  vol_40 = tel_containers("42", "Full")
-  vol_45 = tel_containers("45", "Full")
-
-  leeg_20 = tel_containers("2", "Empty")
-  leeg_30 = tel_containers("3", "Empty")
-  leeg_40 = tel_containers("42", "Empty")
-  leeg_45 = tel_containers("45", "Empty")
-
-  totaal_teu = (
-      (vol_20 + leeg_20) * 1.0
-      + (vol_30 + leeg_30) * 1.5
-      + (vol_40 + leeg_40) * 2.0
-      + (vol_45 + leeg_45) * 2.0
-  )
-
-  datum_compact = datum_str.replace("-", "")
-  if len(datum_compact) == 8:
-    # dd-mm-yyyy -> yyyymmdd
-    datum_compact = f"{datum_compact[4:]}{datum_compact[2:4]}{datum_compact[:2]}"
-
-  # Kopblok (Rijen 1 t/m 8)
-  ws.merge_cells("A1:E2")
-  ws["A1"] = "Outbound manifest Stukwerkers"
+  ws.merge_cells("A1:E1")
+  ws["A1"] = "DFDS — VOLVO INTERMODAL MANIFEST"
   ws["A1"].font = font_title
   ws["A1"].alignment = Alignment(vertical="center")
 
-  ws["A3"] = "Train"
-  ws["A3"].font = font_bold
-  ws.merge_cells("B3:H3")
-  ws["B3"] = f"Interface Terminal Ghent  / DFDS VOLVO / {datum_str}"
-  ws["B3"].font = font_reg
-
-  ws["A4"] = "Departure"
-  ws["A4"].font = font_bold
-  ws.merge_cells("B4:H4")
-  ws["B4"] = f"ETD  {datum_str}"
-  ws["B4"].font = font_reg
-
-  ws["A5"] = "Voyage nr"
-  ws["A5"].font = font_bold
-  ws.merge_cells("B5:C5")
-  ws["B5"] = f"VOLVO-{datum_compact}"
-  ws["B5"].font = font_reg
-  ws["D5"] = "Manifest"
-  ws["D5"].font = font_bold
-
-  ws.merge_cells("M1:P1")
-  ws["M1"] = "Totaal aantal containers:"
-  ws["M1"].font = font_bold
-  ws["Q1"] = totaal_cont
-  ws["Q1"].font = font_bold
-
-  ws.merge_cells("M2:P2")
-  ws["M2"] = "Totaal aantal TEU:"
-  ws["M2"].font = font_bold
-  ws["Q2"] = totaal_teu
-  ws["Q2"].font = font_bold
-
-  ws.merge_cells("M3:P3")
-  ws["M3"] = "Totaal brutogewicht (ton):"
-  ws["M3"].font = font_bold
-  ws["Q3"] = totaal_bruto_kg
-  ws["Q3"].font = font_bold
-
-  for col_idx, lbl in [(14, "20ft"), (15, "30ft"), (16, "40ft"), (17, "45ft")]:
-    c = ws.cell(5, col_idx, lbl)
-    c.font = font_bold
-    c.alignment = Alignment(horizontal="center")
-
-  ws["M6"] = "Vol"
-  ws["M6"].font = font_bold
-  for col_idx, val in [
-      (14, vol_20),
-      (15, vol_30),
-      (16, vol_40),
-      (17, vol_45),
-  ]:
-    ws.cell(6, col_idx, val).font = font_reg
-
-  ws["M7"] = "Leeg"
-  ws["M7"].font = font_bold
-  for col_idx, val in [
-      (14, leeg_20),
-      (15, leeg_30),
-      (16, leeg_40),
-      (17, leeg_45),
-  ]:
-    ws.cell(7, col_idx, val).font = font_reg
-
-  ws["A8"] = (
-      "Transport in accordance with Article 1.1.4.2.1 International ADR/RID"
-  )
-  ws["A8"].font = Font(name="Calibri", size=10, italic=True)
-
-  # Rij 9: Kolomheaders
-  manifest_cols = [
-      "Seq",
-      "Wagonnummer",
-      "Pos",
-      "Container",
-      "Type",
-      "F/E",
-      "Gross Weight",
-      "Nett Weight",
-      "Tare Weight",
-      "Seal",
-      "Origin",
-      "Discharge",
-      "Operator",
-      "Order ref",
-      "Pickup ref",
-      "Customer",
-      "Goods description",
-      "UNDG?",
+  meta_links = [
+      (2, "Origin:", "Mercatordok (Gent-Zeehaven)"),
+      (3, "Destination:", "VOLVO"),
+      (
+          4,
+          "Datum / Afhaling:",
+          f"{datum_str if datum_str else '-'}  |  {afhaling_keuze.split('(')[0].strip()}",
+      ),
   ]
+  for r_idx, lbl, val in meta_links:
+    c_lbl = ws.cell(r_idx, 1, lbl)
+    c_lbl.font = font_bold
+    c_lbl.fill = fill_meta_lbl
+    c_lbl.border = border_box
+    ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=5)
+    c_val = ws.cell(r_idx, 2, val)
+    c_val.font = font_reg
+    for col_i in range(2, 6):
+      ws.cell(r_idx, col_i).border = border_box
 
-  for c_idx, h_text in enumerate(manifest_cols, start=1):
-    cell = ws.cell(9, c_idx, h_text)
-    cell.font = font_bold
+  # DFDS Logo in het midden van het kopblok (G1)
+  if logo_stream is not None:
+    try:
+      logo_stream.seek(0)
+      xl_logo = XLImage(logo_stream)
+      xl_logo.width = 195
+      xl_logo.height = 58
+      ws.add_image(xl_logo, "G1")
+    except Exception:
+      pass
+
+  # Rechts: Samenvatting & Pastel Kleurlegenda (M1:Q4)
+  summary_rechts = [
+      (1, "Totaal Wagons:", n_wagons, f"VS: {n_vs_wagons}  |  VV: {n_vv_wagons}"),
+      (2, "Totaal Containers:", n_containers, "3 per wagon"),
+      (3, "Totaal Brutogewicht (kg):", totaal_bruto_kg, "#,##0"),
+  ]
+  for r_idx, lbl, main_val, extra in summary_rechts:
+    ws.merge_cells(
+        start_row=r_idx, start_column=13, end_row=r_idx, end_column=15
+    )
+    c_l = ws.cell(r_idx, 13, lbl)
+    c_l.font = font_bold
+    c_l.fill = fill_meta_lbl
+    for ci in range(13, 16):
+      ws.cell(r_idx, ci).border = border_box
+
+    c_v = ws.cell(r_idx, 16, main_val)
+    c_v.font = font_bold
+    c_v.alignment = Alignment(horizontal="right", vertical="center")
+    c_v.border = border_box
+    if extra == "#,##0":
+      c_v.number_format = "#,##0"
+      c_e = ws.cell(r_idx, 17, "kg")
+      c_e.font = font_reg
+      c_e.alignment = Alignment(horizontal="center", vertical="center")
+      c_e.border = border_box
+    else:
+      c_e = ws.cell(r_idx, 17, extra)
+      c_e.font = font_reg
+      c_e.alignment = Alignment(horizontal="center", vertical="center")
+      c_e.border = border_box
+
+  # Rij 4 rechts: Kleurlegenda VS (pastel oranje) vs VV (pastel groen)
+  ws.merge_cells("M4:N4")
+  ws["M4"] = "VS Wagons (Oranje)"
+  ws["M4"].font = font_bold
+  ws["M4"].alignment = Alignment(horizontal="center", vertical="center")
+  for ci in (13, 14):
+    ws.cell(4, ci).fill = pastel_oranje_vs
+    ws.cell(4, ci).border = border_box
+
+  ws.merge_cells("O4:Q4")
+  ws["O4"] = "VV Wagons (Groen)"
+  ws["O4"].font = font_bold
+  ws["O4"].alignment = Alignment(horizontal="center", vertical="center")
+  for ci in (15, 16, 17):
+    ws.cell(4, ci).fill = pastel_groen_vv
+    ws.cell(4, ci).border = border_box
+
+  # --- RIJ 6: TABELHEADERS ---
+  header_row = 6
+  start_data_row = 7
+  cols = list(df_dfds.columns)
+  text_cols = {
+      "Wagon Number",
+      "Wagon Type",
+      "Container Number",
+      "Container Type",
+      "Container Description",
+      "Status",
+      "NHM Code",
+      "UN Code",
+      "Group",
+      "Track",
+      "Origin",
+      "Destination",
+  }
+  int_cols = {
+      "Wagon Order",
+      "Container Pos",
+      "Container Tare (kg)",
+      "Net Weight (kg)",
+      "Gross Weight (kg)",
+  }
+  weight_cols = {
+      "Container Tare (kg)",
+      "Net Weight (kg)",
+      "Gross Weight (kg)",
+  }
+  center_cols = {
+      "Wagon Order",
+      "Wagon Number",
+      "Wagon Type",
+      "Container Pos",
+      "Container Number",
+      "Container Type",
+      "Status",
+      "NHM Code",
+      "UN Code",
+      "Group",
+      "Track",
+      "Origin",
+      "Destination",
+  }
+
+  ws.row_dimensions[header_row].height = 25
+  for c_idx, col_name in enumerate(cols, start=1):
+    cell = ws.cell(header_row, c_idx, col_name)
+    cell.font = font_header
     cell.fill = fill_header
-    cell.border = border_cell
     cell.alignment = Alignment(horizontal="center", vertical="center")
+    cell.border = border_grid
 
-  # Rijen 10+: Data
-  text_cols_idx = {2, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18}
-  weight_cols_idx = {7, 8, 9}
+  # --- VANAF RIJ 7: DATA MET PASTEL ORANJE (VS) EN PASTEL GROEN (VV) ---
+  df_reset = df_dfds.reset_index(drop=True)
+  for r_offset, row_data in df_reset.iterrows():
+    r_num = start_data_row + int(r_offset)
+    ws.row_dimensions[r_num].height = 20
 
-  for r_offset, row_data in df_manifest.iterrows():
-    r_num = 10 + int(r_offset)
-    for c_idx, col_name in enumerate(manifest_cols, start=1):
+    groep_val = str(row_data.get("Group", "")).strip().upper()
+    row_fill = pastel_oranje_vs if groep_val == "VS" else pastel_groen_vv
+
+    # Controleer of de volgende rij een andere wagon is (voor subtiele groepsscheiding)
+    curr_wagon = str(row_data.get("Wagon Number", "")).strip()
+    next_wagon = (
+        str(df_reset.iloc[r_offset + 1].get("Wagon Number", "")).strip()
+        if r_offset + 1 < len(df_reset)
+        else ""
+    )
+    row_border = border_wagon_end if curr_wagon != next_wagon else border_grid
+
+    for c_idx, col_name in enumerate(cols, start=1):
       val = row_data.get(col_name, "")
-      if c_idx in {1, 3}:
-        val = int(safe_float(val))
-        cell = ws.cell(r_num, c_idx, val)
-        cell.number_format = "General"
-      elif c_idx in weight_cols_idx:
-        val = int(round(safe_float(val)))
-        cell = ws.cell(r_num, c_idx, val)
-        cell.number_format = "#,##0"
+      if col_name in int_cols:
+        cell = ws.cell(r_num, c_idx, int(safe_float(val)))
+        cell.number_format = "#,##0" if col_name in weight_cols else "0"
+        cell.alignment = Alignment(
+            horizontal="right" if col_name in weight_cols else "center",
+            vertical="center",
+        )
       else:
         val_str = "" if pd.isna(val) else str(val)
         cell = ws.cell(r_num, c_idx, val_str)
-        if c_idx in text_cols_idx:
+        if col_name in text_cols:
           cell.number_format = "@"
+        cell.alignment = Alignment(
+            horizontal="center" if col_name in center_cols else "left",
+            vertical="center",
+        )
       cell.font = font_reg
-      cell.border = border_cell
+      cell.fill = row_fill
+      cell.border = row_border
 
-  col_widths = {
-      "A": 8,
-      "B": 18,
-      "C": 7,
-      "D": 18,
-      "E": 10,
-      "F": 10,
-      "G": 15,
-      "H": 15,
-      "I": 15,
-      "J": 14,
-      "K": 16,
-      "L": 14,
-      "M": 22,
-      "N": 16,
-      "O": 16,
-      "P": 16,
-      "Q": 24,
-      "R": 10,
-  }
-  for col_l, width in col_widths.items():
-    ws.column_dimensions[col_l].width = width
-
-  # Tabblad 2: UNDG containers (identiek aan HUPAC template)
-  ws2 = wb.create_sheet(title="UNDG containers")
-  ws2["A1"] = "Outbound UNDG manifest Stukwerkers"
-  ws2["A1"].font = font_title
-  ws2["A3"] = "Train"
-  ws2["A3"].font = font_bold
-  ws2["B3"] = '=\'Outgoing manifest\'!B3'
-  ws2["A4"] = "Departure"
-  ws2["A4"].font = font_bold
-  ws2["B4"] = '=\'Outgoing manifest\'!B4'
-  ws2["A5"] = "Voyage nr"
-  ws2["A5"].font = font_bold
-  ws2["B5"] = '=\'Outgoing manifest\'!B5'
-  ws2["D5"] = "Manifest"
-  ws2["D5"].font = font_bold
-  ws2["A8"] = (
-      "Transport in accordance with Article 1.1.4.2.1 International ADR/RID"
+  ws.freeze_panes = f"A{start_data_row}"
+  last_col_letter = openpyxl.utils.get_column_letter(len(cols))
+  ws.auto_filter.ref = (
+      f"A{header_row}:{last_col_letter}{start_data_row + len(df_reset) - 1}"
   )
 
-  undg_cols = [
-      "Seq",
-      "Wagonnummer",
-      "Pos",
-      "Container",
-      "Type",
-      "F/E",
-      "Goods Weight",
-      "Origin",
-      "Discharge",
-      "Goods description",
-      "GEVI",
-      "UN",
-      "PG",
-      "RID Class",
-      "L.Q.",
-      "M.P.",
-  ]
-  for c_idx, h_text in enumerate(undg_cols, start=1):
-    cell = ws2.cell(9, c_idx, h_text)
-    cell.font = font_bold
-    cell.fill = fill_header
-    cell.border = border_cell
-
-  if df_undg.empty:
-    ws2.cell(10, 1, 0)
-    ws2.cell(10, 3, 0)
-  else:
-    for r_offset, row_data in df_undg.iterrows():
-      r_num = 10 + int(r_offset)
-      for c_idx, col_name in enumerate(undg_cols, start=1):
-        val = row_data.get(col_name, "")
-        cell = ws2.cell(r_num, c_idx, "" if pd.isna(val) else val)
-        cell.border = border_cell
+  col_widths = {
+      "Wagon Order": 14,
+      "Wagon Number": 18,
+      "Wagon Type": 14,
+      "Container Pos": 15,
+      "Container Number": 18,
+      "Container Type": 16,
+      "Container Description": 24,
+      "Status": 12,
+      "Container Tare (kg)": 20,
+      "Net Weight (kg)": 18,
+      "Gross Weight (kg)": 20,
+      "NHM Code": 15,
+      "UN Code": 12,
+      "Group": 10,
+      "Track": 13,
+      "Origin": 16,
+      "Destination": 15,
+  }
+  for c_idx, col_name in enumerate(cols, start=1):
+    col_letter = openpyxl.utils.get_column_letter(c_idx)
+    ws.column_dimensions[col_letter].width = col_widths.get(col_name, 16)
 
   out_stream = BytesIO()
   wb.save(out_stream)
@@ -1463,9 +1495,8 @@ st.markdown("---")
 # 🎨 5. VERWERKING & DOWNLOAD
 if heeft_upload:
   df = pd.DataFrame()
-  df_undg_dfds = pd.DataFrame()
   aantal_dfds_wagens = 0
-  pdf_meegeleverd = False
+  dfds_logo_stream = None
   n_spoor1 = 0
   n_spoor2 = 0
   dfds_datum = ""
@@ -1485,27 +1516,24 @@ if heeft_upload:
   elif keuze_bron == "DFDS (Volvo)":
     (
         df,
-        df_undg_dfds,
         aantal_dfds_wagens,
-        pdf_meegeleverd,
+        dfds_logo_stream,
         n_spoor1,
         n_spoor2,
         dfds_datum,
-    ) = dfds_volvo_naar_hupac_manifest(upped_dfds_files, dfds_afhaling)
+    ) = dfds_volvo_naar_eigen_lijst(upped_dfds_files, dfds_afhaling)
 
   if not df.empty:
     if keuze_bron == "DFDS (Volvo)":
-      pdf_tag = " + PDF gecontroleerd" if pdf_meegeleverd else ""
+      logo_tag = " + DFDS-logo ingevoegd" if dfds_logo_stream else ""
       st.success(
           f"✅ Succes! **{aantal_dfds_wagens} wagens** (Spoor 1: {n_spoor1} |"
-          f" Spoor 2: {n_spoor2}) met **{len(df)} containers**{pdf_tag}"
-          " klaargezet in HUPAC / Stukwerkers manifest-formaat."
+          f" Spoor 2: {n_spoor2}) met **{len(df)} containers**{logo_tag}"
+          " klaargezet (VS = pastel oranje, VV = pastel groen)."
       )
-      st.info(
-          "💡 **RailCube Import Tip:** Kies in *Import load list* bij **Format**"
-          " het formaat **`Hupac`** (of jullie eigen **`Volvo DFDS`** template met"
-          " *Start Line Wagons = 10*) en laat *Use static product type*"
-          " **uitgevinkt**."
+      st.caption(
+          "💡 RailCube template-instelling (`DFDS Volvo`): zet *Start Line"
+          " Wagons* op **7**."
       )
     else:
       st.success(
@@ -1519,7 +1547,9 @@ if heeft_upload:
     )
 
     if keuze_bron == "DFDS (Volvo)":
-      output = maak_hupac_stukwerkers_excel(df_export, df_undg_dfds, dfds_datum)
+      output = maak_eigen_dfds_excel(
+          df_export, dfds_logo_stream, dfds_datum, dfds_afhaling
+      )
     else:
       output = BytesIO()
       with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
