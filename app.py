@@ -91,7 +91,6 @@ def extraheer_dfds_logo_uit_pdf(pdf_file):
     page = reader.pages[0]
 
     jpg_bytes = None
-    # Methode 1: via page.images (PyPDF2 >= 3.0)
     if hasattr(page, "images"):
       best_size = 0
       for img in page.images:
@@ -99,7 +98,6 @@ def extraheer_dfds_logo_uit_pdf(pdf_file):
           jpg_bytes = img.data
           best_size = len(img.data)
 
-    # Methode 2: fallback via /Resources /XObject (werkt in alle PyPDF2 versies)
     if not jpg_bytes and "/Resources" in page and "/XObject" in page["/Resources"]:
       xobj = page["/Resources"]["/XObject"].get_object()
       best_size = 0
@@ -116,7 +114,6 @@ def extraheer_dfds_logo_uit_pdf(pdf_file):
 
     im = PILImage.open(BytesIO(jpg_bytes))
     w, h = im.size
-    # DFDS-logo staat bovenaan in het midden van het laadformulier
     crop_box = (int(w * 0.38), int(h * 0.03), int(w * 0.63), int(h * 0.082))
     logo_crop = im.crop(crop_box)
 
@@ -197,10 +194,10 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v7.0 - RTB Import & Gestijlde DFDS Volvo Manifest"
+      "Operationele Tool v7.2 - RTB Import, DFDS Volvo & Train Charter (Eurosilo)"
   )
 
-# --- DE HERMES HEADERS (Centraal voor alle reguliere motoren) ---
+# --- DE HERMES HEADERS (Centraal voor alle RTB Import motoren) ---
 headers = [
     "Type\nType\nType",
     "Volgorde van de wagens\nOrdre de wagons\nWagons Order",
@@ -884,7 +881,7 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
     return pd.DataFrame()
 
 
-# --- MOTOR 7: EIGEN DFDS (VOLVO) EXPORTLIJST MET KLEUREN & LOGO ---
+# --- MOTOR 7: EIGEN DFDS (VOLVO) EXPORTLIJST MET KLEUREN & LOGO (RAILCUBE-VEILIG) ---
 def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
   try:
     if not uploaded_files:
@@ -964,8 +961,6 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
         "VV",
     )
 
-    # Spoor 1 = VS (A1..D1) + eerste 11 VV-wagens (E1..O1)
-    # Spoor 2 = overige VV-wagens (A2..O2)
     if not df_vs.empty or not df_vv.empty:
       vv_wagons_ordered = (
           list(dict.fromkeys(df_vv["Wagon Number"].tolist()))
@@ -1121,19 +1116,96 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
     return pd.DataFrame(), 0, None, 0, 0, ""
 
 
+# --- MOTOR 8: TRAIN CHARTER (EUROSILO) PDF -> STANDAARD RTB IMPORT EXCEL ---
+def train_charter_pdf_naar_railcube(pdf_file):
+  wagons = []
+  try:
+    pdf_file.seek(0)
+    reader = PyPDF2.PdfReader(pdf_file)
+    full_text = ""
+    for page in reader.pages:
+      page_txt = page.extract_text()
+      if page_txt:
+        full_text += page_txt + "\n"
+
+    volgorde = 1
+    for line in full_text.splitlines():
+      m = re.match(
+          r"^\s*([569])\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(.*)$",
+          line,
+      )
+      if not m:
+        continue
+
+      w_nr = "".join(m.groups()[:12])
+      assen = int(m.group(13))
+      rest = m.group(14)
+
+      if not is_geldig_uic_nummer(w_nr):
+        st.warning(
+            f"⚠️ Rij {volgorde}: wagonnummer `{w_nr}` wijkt af van de UIC"
+            " Luhn-controle en is overgeslagen; controleer dit in de PDF."
+        )
+        volgorde += 1
+        continue
+
+      nums = [float(x) for x in re.findall(r"\b\d+(?:[.,]\d+)?\b", rest)]
+      if len(nums) >= 5:
+        lengte_m = nums[0] + (nums[1] / 10.0)
+        tarra_t = nums[2]
+        netto_t = nums[3]
+        bruto_t = nums[4]
+        rem_p_t = (
+            nums[8] if len(nums) > 8 else (nums[6] if len(nums) > 6 else 0.0)
+        )
+
+        wagons.append({
+            "Type": "Wagon",
+            "Volgorde": volgorde,
+            "Kenteken": w_nr,
+            "Netto": netto_t,
+            "Tarra": tarra_t,
+            "Bruto": bruto_t,
+            "Lengte": round(lengte_m, 2),
+            "Assen": assen,
+            "RemP": rem_p_t,
+        })
+        volgorde += 1
+
+  except Exception as e:
+    st.error(f"Fout bij verwerking Train Charter (Eurosilo) PDF: {e}")
+    return pd.DataFrame()
+
+  if not wagons:
+    return pd.DataFrame()
+
+  rows = []
+  for w in wagons:
+    rows.append({
+        headers[0]: w["Type"],
+        headers[1]: w["Volgorde"],
+        headers[3]: w["Kenteken"],
+        headers[4]: w["Netto"],
+        headers[5]: w["Tarra"],
+        headers[6]: w["Bruto"],
+        headers[7]: w["Lengte"],
+        headers[8]: w["Assen"],
+        headers[14]: w["RemP"],
+    })
+  return pd.DataFrame(rows, columns=headers).fillna("")
+
+
 def maak_eigen_dfds_excel(
     df_dfds: pd.DataFrame,
     logo_stream=None,
     datum_str: str = "",
     afhaling_keuze: str = "",
 ) -> BytesIO:
-  """Genereert de gestijlde DFDS Volvo Excel met kopblok, DFDS-logo en pastel oranje (VS) / pastel groen (VV) rijen."""
+  """Genereert de gestijlde DFDS Volvo Excel zonder samengevoegde cellen of filters (100% RailCube-compatibel)."""
   wb = openpyxl.Workbook()
   ws = wb.active
   ws.title = "DFDS_Volvo"
-  ws.views.sheetView[0].showGridLines = True
 
-  # Kleurenpalet & lettertypes (pastel voor optimale leesbaarheid)
   navy_dfds = "003B5C"
   pastel_oranje_vs = PatternFill(
       start_color="FCE4D6", end_color="FCE4D6", fill_type="solid"
@@ -1148,7 +1220,7 @@ def maak_eigen_dfds_excel(
       start_color="F2F5F8", end_color="F2F5F8", fill_type="solid"
   )
 
-  font_title = Font(name="Calibri", size=14, bold=True, color=navy_dfds)
+  font_title = Font(name="Calibri", size=13, bold=True, color=navy_dfds)
   font_bold = Font(name="Calibri", size=11, bold=True, color="1F2937")
   font_reg = Font(name="Calibri", size=11, bold=False, color="111827")
   font_header = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
@@ -1166,7 +1238,6 @@ def maak_eigen_dfds_excel(
       left=thin_grey, right=thin_grey, top=thin_grey, bottom=thin_grey
   )
 
-  # Totalen berekenen voor het kopblok
   n_wagons = (
       df_dfds["Wagon Number"].nunique()
       if "Wagon Number" in df_dfds.columns
@@ -1189,97 +1260,77 @@ def maak_eigen_dfds_excel(
       else 0
   )
 
-  # --- KOPBLOK (Rijen 1 t/m 4) ---
   for r_idx in range(1, 5):
-    ws.row_dimensions[r_idx].height = 21
-  ws.row_dimensions[5].height = 10
+    ws.row_dimensions[r_idx].height = 20
+  ws.row_dimensions[5].height = 8
 
-  ws.merge_cells("A1:E1")
   ws["A1"] = "DFDS — VOLVO INTERMODAL MANIFEST"
   ws["A1"].font = font_title
-  ws["A1"].alignment = Alignment(vertical="center")
 
-  meta_links = [
-      (2, "Origin:", "Mercatordok (Gent-Zeehaven)"),
-      (3, "Destination:", "VOLVO"),
-      (
-          4,
-          "Datum / Afhaling:",
-          f"{datum_str if datum_str else '-'}  |  {afhaling_keuze.split('(')[0].strip()}",
-      ),
-  ]
-  for r_idx, lbl, val in meta_links:
-    c_lbl = ws.cell(r_idx, 1, lbl)
-    c_lbl.font = font_bold
-    c_lbl.fill = fill_meta_lbl
-    c_lbl.border = border_box
-    ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=5)
-    c_val = ws.cell(r_idx, 2, val)
-    c_val.font = font_reg
-    for col_i in range(2, 6):
-      ws.cell(r_idx, col_i).border = border_box
+  ws["A2"] = "Origin:"
+  ws["A2"].font = font_bold
+  ws["A2"].fill = fill_meta_lbl
+  ws["B2"] = "Mercatordok (Gent-Zeehaven)"
+  ws["B2"].font = font_reg
 
-  # DFDS Logo in het midden van het kopblok (G1)
+  ws["A3"] = "Destination:"
+  ws["A3"].font = font_bold
+  ws["A3"].fill = fill_meta_lbl
+  ws["B3"] = "VOLVO"
+  ws["B3"].font = font_reg
+
+  ws["A4"] = "Datum / Afhaling:"
+  ws["A4"].font = font_bold
+  ws["A4"].fill = fill_meta_lbl
+  ws["B4"] = (
+      f"{datum_str if datum_str else '-'} | {afhaling_keuze.split('(')[0].strip()}"
+  )
+  ws["B4"].font = font_reg
+
   if logo_stream is not None:
     try:
       logo_stream.seek(0)
       xl_logo = XLImage(logo_stream)
-      xl_logo.width = 195
-      xl_logo.height = 58
+      xl_logo.width = 185
+      xl_logo.height = 54
       ws.add_image(xl_logo, "G1")
     except Exception:
       pass
 
-  # Rechts: Samenvatting & Pastel Kleurlegenda (M1:Q4)
-  summary_rechts = [
-      (1, "Totaal Wagons:", n_wagons, f"VS: {n_vs_wagons}  |  VV: {n_vv_wagons}"),
-      (2, "Totaal Containers:", n_containers, "3 per wagon"),
-      (3, "Totaal Brutogewicht (kg):", totaal_bruto_kg, "#,##0"),
-  ]
-  for r_idx, lbl, main_val, extra in summary_rechts:
-    ws.merge_cells(
-        start_row=r_idx, start_column=13, end_row=r_idx, end_column=15
-    )
-    c_l = ws.cell(r_idx, 13, lbl)
-    c_l.font = font_bold
-    c_l.fill = fill_meta_lbl
-    for ci in range(13, 16):
-      ws.cell(r_idx, ci).border = border_box
+  ws["M1"] = "Totaal Wagons:"
+  ws["M1"].font = font_bold
+  ws["M1"].fill = fill_meta_lbl
+  ws["P1"] = n_wagons
+  ws["P1"].font = font_bold
+  ws["Q1"] = f"VS: {n_vs_wagons} | VV: {n_vv_wagons}"
+  ws["Q1"].font = font_reg
 
-    c_v = ws.cell(r_idx, 16, main_val)
-    c_v.font = font_bold
-    c_v.alignment = Alignment(horizontal="right", vertical="center")
-    c_v.border = border_box
-    if extra == "#,##0":
-      c_v.number_format = "#,##0"
-      c_e = ws.cell(r_idx, 17, "kg")
-      c_e.font = font_reg
-      c_e.alignment = Alignment(horizontal="center", vertical="center")
-      c_e.border = border_box
-    else:
-      c_e = ws.cell(r_idx, 17, extra)
-      c_e.font = font_reg
-      c_e.alignment = Alignment(horizontal="center", vertical="center")
-      c_e.border = border_box
+  ws["M2"] = "Totaal Containers:"
+  ws["M2"].font = font_bold
+  ws["M2"].fill = fill_meta_lbl
+  ws["P2"] = n_containers
+  ws["P2"].font = font_bold
+  ws["Q2"] = "3 per wagon"
+  ws["Q2"].font = font_reg
 
-  # Rij 4 rechts: Kleurlegenda VS (pastel oranje) vs VV (pastel groen)
-  ws.merge_cells("M4:N4")
-  ws["M4"] = "VS Wagons (Oranje)"
+  ws["M3"] = "Brutogewicht (kg):"
+  ws["M3"].font = font_bold
+  ws["M3"].fill = fill_meta_lbl
+  ws["P3"] = totaal_bruto_kg
+  ws["P3"].font = font_bold
+  ws["P3"].number_format = "#,##0"
+  ws["Q3"] = "kg"
+  ws["Q3"].font = font_reg
+
+  ws["M4"] = "VS = Oranje"
   ws["M4"].font = font_bold
-  ws["M4"].alignment = Alignment(horizontal="center", vertical="center")
-  for ci in (13, 14):
-    ws.cell(4, ci).fill = pastel_oranje_vs
-    ws.cell(4, ci).border = border_box
+  ws["M4"].fill = pastel_oranje_vs
+  ws["M4"].border = border_box
+  ws["P4"] = "VV = Groen"
+  ws["P4"].font = font_bold
+  ws["P4"].fill = pastel_groen_vv
+  ws["P4"].border = border_box
 
-  ws.merge_cells("O4:Q4")
-  ws["O4"] = "VV Wagons (Groen)"
-  ws["O4"].font = font_bold
-  ws["O4"].alignment = Alignment(horizontal="center", vertical="center")
-  for ci in (15, 16, 17):
-    ws.cell(4, ci).fill = pastel_groen_vv
-    ws.cell(4, ci).border = border_box
-
-  # --- RIJ 6: TABELHEADERS ---
   header_row = 6
   start_data_row = 7
   cols = list(df_dfds.columns)
@@ -1325,7 +1376,7 @@ def maak_eigen_dfds_excel(
       "Destination",
   }
 
-  ws.row_dimensions[header_row].height = 25
+  ws.row_dimensions[header_row].height = 24
   for c_idx, col_name in enumerate(cols, start=1):
     cell = ws.cell(header_row, c_idx, col_name)
     cell.font = font_header
@@ -1333,7 +1384,6 @@ def maak_eigen_dfds_excel(
     cell.alignment = Alignment(horizontal="center", vertical="center")
     cell.border = border_grid
 
-  # --- VANAF RIJ 7: DATA MET PASTEL ORANJE (VS) EN PASTEL GROEN (VV) ---
   df_reset = df_dfds.reset_index(drop=True)
   for r_offset, row_data in df_reset.iterrows():
     r_num = start_data_row + int(r_offset)
@@ -1342,7 +1392,6 @@ def maak_eigen_dfds_excel(
     groep_val = str(row_data.get("Group", "")).strip().upper()
     row_fill = pastel_oranje_vs if groep_val == "VS" else pastel_groen_vv
 
-    # Controleer of de volgende rij een andere wagon is (voor subtiele groepsscheiding)
     curr_wagon = str(row_data.get("Wagon Number", "")).strip()
     next_wagon = (
         str(df_reset.iloc[r_offset + 1].get("Wagon Number", "")).strip()
@@ -1372,12 +1421,6 @@ def maak_eigen_dfds_excel(
       cell.font = font_reg
       cell.fill = row_fill
       cell.border = row_border
-
-  ws.freeze_panes = f"A{start_data_row}"
-  last_col_letter = openpyxl.utils.get_column_letter(len(cols))
-  ws.auto_filter.ref = (
-      f"A{header_row}:{last_col_letter}{start_data_row + len(df_reset) - 1}"
-  )
 
   col_widths = {
       "Wagon Order": 14,
@@ -1426,6 +1469,7 @@ with col_main:
           "Lineas Non-Hermes",
           "Strabag (Excel)",
           "DFDS (Volvo)",
+          "Train Charter (Eurosilo)",
       ],
   )
 
@@ -1513,6 +1557,8 @@ if heeft_upload:
     df = lineas_non_hermes_naar_railcube(upped)
   elif keuze_bron == "Strabag (Excel)":
     df = strabag_excel_naar_railcube(upped)
+  elif keuze_bron == "Train Charter (Eurosilo)":
+    df = train_charter_pdf_naar_railcube(upped)
   elif keuze_bron == "DFDS (Volvo)":
     (
         df,
@@ -1530,10 +1576,6 @@ if heeft_upload:
           f"✅ Succes! **{aantal_dfds_wagens} wagens** (Spoor 1: {n_spoor1} |"
           f" Spoor 2: {n_spoor2}) met **{len(df)} containers**{logo_tag}"
           " klaargezet (VS = pastel oranje, VV = pastel groen)."
-      )
-      st.caption(
-          "💡 RailCube template-instelling (`DFDS Volvo`): zet *Start Line"
-          " Wagons* op **7**."
       )
     else:
       st.success(
